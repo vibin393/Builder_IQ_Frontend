@@ -19,13 +19,16 @@
  */
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { JobTypesDialog } from "@/components/job/JobTypesDialog";
+import { ExportButton } from "@/components/shared/ExportButton";
 import { useConfirm } from "@/components/feedback";
 import { useToast } from "@/components/Toast";
 import {
   Badge,
   Card,
+  CheckboxField,
   DataTable,
   ErrorNote,
   Field,
@@ -42,7 +45,10 @@ import {
 } from "@/components/ui";
 import { api, type JobQuery } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { jobTypesApi } from "@/lib/pkg/found_jobs";
+import { SCHEDULE_COLORS, colorHex, jobsPkgApi, scheduleStatuses } from "@/lib/pkg/pkg_jobs";
 import type { CancellationReason, HoldReason, Job, JobStatus } from "@/types/api";
+import type { JobType } from "@/types/pkg/found_jobs";
 
 const STATUSES: JobStatus[] = [
   "planned",
@@ -71,7 +77,7 @@ const CANCELLATION_REASONS: { value: CancellationReason; label: string }[] = [
   { value: "buyer_withdrew", label: "Buyer withdrew" },
   { value: "finance_fell_through", label: "Finance fell through" },
   { value: "builder_withdrew", label: "We withdrew" },
-  { value: "lot_problem", label: "Problem with the plot" },
+  { value: "lot_problem", label: "Problem with the lot" },
   { value: "plan_changed", label: "Rebuilding as a different house" },
   { value: "other", label: "Something else" },
 ];
@@ -86,6 +92,18 @@ const VIEWS = [
 type View = (typeof VIEWS)[number]["key"];
 const PAGE_SIZE = 25;
 
+/** A jobs-list column (JOB-07). `text` is what the CSV export writes. */
+type JobColumn = {
+  key: string;
+  label: string;
+  align?: "right";
+  fixed?: boolean;
+  text: (j: Job) => string | number;
+  render: (j: Job) => React.ReactNode;
+};
+const COLUMNS_KEY = "biq.jobs.columns";
+const DEFAULT_COLUMNS = ["community", "plan", "super", "status", "schedule", "dates"];
+
 export default function JobsPage() {
   const [view, setView] = useState<View>("all");
   const [filters, setFilters] = useState({
@@ -93,6 +111,7 @@ export default function JobsPage() {
     community_id: "",
     plan_id: "",
     superintendent_id: "",
+    job_type_id: "",
   });
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -110,6 +129,16 @@ export default function JobsPage() {
     | null
   >(null);
 
+  // The header quick-create "+" menu links here with ?new=1 (GLB-10).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("new") === "1") {
+      setDialog({ kind: "create" });
+      window.history.replaceState(null, "", "/jobs");
+    }
+  }, []);
+
+  // Separate from `dialog` so it can open on top of "Start a job" without losing it.
+  const [typesOpen, setTypesOpen] = useState(false);
   const toast = useToast();
   const { confirm, dialog: confirmDialog } = useConfirm();
 
@@ -123,6 +152,7 @@ export default function JobsPage() {
       community_id: filters.community_id || undefined,
       plan_id: filters.plan_id || undefined,
       superintendent_id: filters.superintendent_id || undefined,
+      job_type_id: filters.job_type_id || undefined,
     }),
     [view, page, search, filters],
   );
@@ -134,6 +164,8 @@ export default function JobsPage() {
   // Only house types on the price list: an archived plan takes no new homes.
   const plans = useAsync(() => api.listPlans(true), []);
   const staff = useAsync(() => api.listUsers().then((p) => p.items), []);
+  // Every type, inactive included: a job keeps a type after it is deactivated.
+  const jobTypes = useAsync(() => jobTypesApi.list(true), []);
 
   const comm = byId(communities.data);
   const plan = byId(plans.data);
@@ -175,6 +207,212 @@ export default function JobsPage() {
     }
   };
 
+  // JOB-07: extra columns (colour, client contact, schedule online/offline, sq ft, map
+  // status …) from pkg_jobs and pkg_schedule, a column chooser and CSV export.
+  const pageIds = useMemo(() => rows.map((j) => j.id), [rows]);
+  const idKey = pageIds.join(",");
+  const extras = useAsync(
+    () => (idKey ? jobsPkgApi.listExtras(idKey.split(",")).catch(() => []) : Promise.resolve([])),
+    [idKey],
+  );
+  const sched = useAsync(() => (idKey ? scheduleStatuses(idKey.split(",")) : Promise.resolve([])), [idKey]);
+  const extraOf = useMemo(() => new Map((extras.data ?? []).map((x) => [x.job_id, x])), [extras.data]);
+  const schedOf = useMemo(() => new Map((sched.data ?? []).map((x) => [x.job_id, x])), [sched.data]);
+  const [visibleCols, setVisibleCols] = useState<string[]>(DEFAULT_COLUMNS);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(COLUMNS_KEY) ?? "null");
+      if (Array.isArray(saved) && saved.length) setVisibleCols(saved.filter((k: unknown) => typeof k === "string"));
+    } catch {
+      /* storage unavailable: defaults */
+    }
+  }, []);
+  const toggleCol = (key: string) =>
+    setVisibleCols((cur) => {
+      const next = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key];
+      try {
+        window.localStorage.setItem(COLUMNS_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const allColumns: JobColumn[] = [
+    {
+      key: "job",
+      label: "Job",
+      fixed: true,
+      text: (j) => `${j.job_number} ${j.display_name}`,
+      render: (j) => (
+        <>
+          <Link href={`/jobs/${j.id}`} className="font-medium" style={{ color: "var(--brand)" }}>
+            {j.job_number}
+          </Link>
+          {extraOf.get(j.id)?.is_template && (
+            <span className="ml-1.5">
+              <Badge tone="brand">Template</Badge>
+            </span>
+          )}
+          {j.display_name !== `Home ${j.job_number}` && (
+            <div className="text-sm font-medium" data-testid="job-display-name">
+              {j.display_name}
+            </div>
+          )}
+          {j.display_address && (
+            <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+              {j.display_address}
+            </div>
+          )}
+        </>
+      ),
+    },
+    {
+      key: "color",
+      label: "Job color",
+      text: (j) => SCHEDULE_COLORS.find((c) => c.value === extraOf.get(j.id)?.schedule_color)?.label ?? "",
+      render: (j) => {
+        const hex = colorHex(extraOf.get(j.id)?.schedule_color);
+        return hex ? (
+          <span className="inline-block h-3.5 w-3.5 rounded-full" style={{ background: hex }} title={extraOf.get(j.id)?.schedule_color ?? ""} />
+        ) : (
+          "—"
+        );
+      },
+    },
+    {
+      key: "community",
+      label: "Community / type",
+      text: (j) => (j.community_id ? (comm.get(j.community_id)?.name ?? "") : `Custom ${j.job_type_name ?? ""}`.trim()),
+      render: (j) =>
+        j.community_id ? (
+          (comm.get(j.community_id)?.name ?? "—")
+        ) : (
+          <>
+            <Badge tone="brand">Custom</Badge>
+            {j.job_type_name && <span className="ml-1.5">{j.job_type_name}</span>}
+          </>
+        ),
+    },
+    {
+      key: "plan",
+      label: "House type",
+      text: (j) => (j.plan_id ? (plan.get(j.plan_id)?.name ?? "") : ""),
+      render: (j) => (
+        <>
+          {(j.plan_id && plan.get(j.plan_id)?.name) ?? "—"}
+          {j.plan_id && plan.get(j.plan_id)?.base_price && (
+            <span className="tnum ml-1 text-xs" style={{ color: "var(--fg-subtle)" }}>
+              {money(plan.get(j.plan_id)?.base_price)}
+            </span>
+          )}
+        </>
+      ),
+    },
+    {
+      key: "super",
+      label: "Superintendent",
+      text: (j) => (j.superintendent_id ? (people.get(j.superintendent_id)?.full_name ?? "") : ""),
+      render: (j) =>
+        j.superintendent_id ? (
+          (people.get(j.superintendent_id)?.full_name ?? "—")
+        ) : (
+          <span style={{ color: "var(--fg-subtle)" }}>Unassigned</span>
+        ),
+    },
+    { key: "client_phone", label: "Client phone", text: (j) => extraOf.get(j.id)?.client_phone ?? "", render: (j) => extraOf.get(j.id)?.client_phone ?? "—" },
+    { key: "client_email", label: "Client email", text: (j) => extraOf.get(j.id)?.client_email ?? "", render: (j) => extraOf.get(j.id)?.client_email ?? "—" },
+    { key: "client_address", label: "Client address", text: (j) => extraOf.get(j.id)?.client_address ?? "", render: (j) => extraOf.get(j.id)?.client_address ?? "—" },
+    {
+      key: "status",
+      label: "Status",
+      text: (j) => titleCase(j.status),
+      render: (j) => (
+        <>
+          <StatusBadge status={j.status} />
+          {/* Why it stopped, on the row. A held build with no visible reason is how
+              three weeks disappear unnoticed. */}
+          {j.status === "on_hold" && j.hold_reason && (
+            <div className="mt-0.5 text-xs" style={{ color: "var(--warn)" }}>
+              {titleCase(j.hold_reason)}
+              {j.days_since_hold ? ` · ${j.days_since_hold}d` : ""}
+            </div>
+          )}
+          {j.days_waiting_on_permit !== null && (
+            <div className="mt-0.5 text-xs" style={{ color: "var(--fg-subtle)" }}>
+              permit {j.days_waiting_on_permit}d
+            </div>
+          )}
+        </>
+      ),
+    },
+    {
+      key: "schedule",
+      label: "Schedule status",
+      text: (j) => schedOf.get(j.id)?.status ?? "",
+      render: (j) => {
+        const st = schedOf.get(j.id);
+        return st ? <Badge tone={st.status === "online" ? "ok" : "neutral"}>{st.status.toUpperCase()}</Badge> : "—";
+      },
+    },
+    {
+      key: "sqft",
+      label: "Total sq ft",
+      align: "right",
+      text: (j) => extraOf.get(j.id)?.square_feet ?? "",
+      render: (j) => {
+        const v = extraOf.get(j.id)?.square_feet;
+        return v ? v.toLocaleString("en-US") : "—";
+      },
+    },
+    {
+      key: "map",
+      label: "Map status",
+      text: (j) => (extraOf.get(j.id)?.map_status === "mapped" ? "Mapped" : "Not mapped"),
+      render: (j) =>
+        extraOf.get(j.id) ? (
+          extraOf.get(j.id)?.map_status === "mapped" ? (
+            <Badge tone="ok">Mapped</Badge>
+          ) : (
+            <Badge tone="warn">Not mapped</Badge>
+          )
+        ) : (
+          "—"
+        ),
+    },
+    {
+      key: "contract",
+      label: "Contract type",
+      text: (j) => (extraOf.get(j.id)?.contract_type === "open_book" ? "Open book" : "Fixed price"),
+      render: (j) => (extraOf.get(j.id)?.contract_type === "open_book" ? "Open book" : "Fixed price"),
+    },
+    { key: "group", label: "Job group", text: (j) => extraOf.get(j.id)?.job_group ?? "", render: (j) => extraOf.get(j.id)?.job_group ?? "—" },
+    {
+      key: "dates",
+      label: "Start / due",
+      align: "right",
+      text: (j) => `${j.start_date ?? ""} ${j.projected_completion ?? ""}`.trim(),
+      render: (j) => (
+        <>
+          {j.start_date ? day(j.start_date) : "—"}
+          <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+            {j.actual_completion ? (
+              <>done {day(j.actual_completion)}</>
+            ) : j.projected_completion ? (
+              <span style={j.is_late ? { color: "var(--danger)", fontWeight: 600 } : {}}>
+                due {day(j.projected_completion)}
+                {j.is_late && j.days_late ? ` · ${j.days_late}d late` : ""}
+              </span>
+            ) : (
+              "no date"
+            )}
+          </div>
+        </>
+      ),
+    },
+  ];
+  const shownColumns = allColumns.filter((c) => c.fixed || visibleCols.includes(c.key));
+
   const activeFilters = useMemo(() => {
     const owner = (staff.data ?? []).find((u) => u.id === filters.superintendent_id);
     return [
@@ -191,21 +429,31 @@ export default function JobsPage() {
         key: "superintendent_id" as const,
         label: owner ? owner.full_name : "One superintendent",
       },
+      filters.job_type_id && {
+        key: "job_type_id" as const,
+        label: (jobTypes.data ?? []).find((t) => t.id === filters.job_type_id)?.name ?? "One job type",
+      },
     ].filter(Boolean) as { key: keyof typeof filters; label: string }[];
-  }, [filters, staff.data, comm, plan]);
+  }, [filters, staff.data, comm, plan, jobTypes.data]);
 
   return (
     <>
       <PageHeader
         title="Homes"
-        subtitle="Every house, from a plot through to warranty. One record each — the contract, the budget, the schedule and the snagging all hang off it."
+        subtitle="Every job — custom builds and remodels with their own address, and homes on a community lot — through to warranty. One record each — the contract, the budget, the schedule and the snagging all hang off it."
         action={
           <div className="flex flex-wrap gap-2">
             <Link href="/reports" className="btn btn-ghost">
               Reports
             </Link>
+            <button className="btn btn-ghost" onClick={() => setTypesOpen(true)}>
+              Job types
+            </button>
+            <Link href="/templates" className="btn btn-ghost">
+              Templates
+            </Link>
             <button className="btn btn-primary" onClick={() => setDialog({ kind: "create" })}>
-              Start a home
+              Start a job
             </button>
           </div>
         }
@@ -297,7 +545,7 @@ export default function JobsPage() {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input
           className="input min-w-[16rem] flex-1 sm:max-w-sm"
-          placeholder="Search by home or permit number…"
+          placeholder="Search by name, number, address or permit…"
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
@@ -351,6 +599,20 @@ export default function JobsPage() {
                 ))}
               </select>
             </Field>
+            <Field label="Job type">
+              <select
+                className="input"
+                value={filters.job_type_id}
+                onChange={(e) => narrow({ job_type_id: e.target.value })}
+              >
+                <option value="">Any type</option>
+                {(jobTypes.data ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
             <Field label="Superintendent">
               <select
                 className="input"
@@ -387,7 +649,7 @@ export default function JobsPage() {
             className="btn btn-ghost btn-sm"
             onClick={() => {
               setSearch("");
-              setFilters({ status: "", community_id: "", plan_id: "", superintendent_id: "" });
+              setFilters({ status: "", community_id: "", plan_id: "", superintendent_id: "", job_type_id: "" });
               setPage(1);
             }}
           >
@@ -398,6 +660,34 @@ export default function JobsPage() {
         <span className="tnum ml-auto text-sm" style={{ color: "var(--fg-muted)" }}>
           {total === 0 ? "No homes" : `${total} home${total === 1 ? "" : "s"}`}
         </span>
+        <Popover label="Columns" width={240}>
+          <div className="space-y-1.5" data-testid="column-chooser">
+            {allColumns
+              .filter((c) => !c.fixed)
+              .map((c) => (
+                <CheckboxField key={c.key} label={c.label} checked={visibleCols.includes(c.key)} onChange={() => toggleCol(c.key)} />
+              ))}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm mt-1"
+              onClick={() => {
+                setVisibleCols(DEFAULT_COLUMNS);
+                try {
+                  window.localStorage.removeItem(COLUMNS_KEY);
+                } catch {
+                  /* ignore */
+                }
+              }}
+            >
+              Reset columns
+            </button>
+          </div>
+        </Popover>
+        <ExportButton
+          filename="jobs"
+          rows={rows}
+          columns={shownColumns.map((c) => ({ key: c.key, label: c.label, value: (j: Job) => c.text(j) }))}
+        />
       </div>
 
       {jobs.error && <ErrorNote message={jobs.error} />}
@@ -408,13 +698,8 @@ export default function JobsPage() {
         ) : (
           <DataTable
             columns={[
-              { key: "job", label: "Home" },
-              { key: "community", label: "Community" },
-              { key: "plan", label: "House type" },
-              { key: "super", label: "Superintendent" },
-              { key: "status", label: "Status" },
-              { key: "dates", label: "Start / due", align: "right" },
-              { key: "actions", label: "", align: "right" },
+              ...shownColumns.map((c) => ({ key: c.key, label: c.label, align: c.align })),
+              { key: "actions", label: "", align: "right" as const },
             ]}
             empty={
               view === "late"
@@ -437,65 +722,11 @@ export default function JobsPage() {
                         : undefined
                 }
               >
-                <td>
-                  <Link
-                    href={`/jobs/${j.id}`}
-                    className="font-medium"
-                    style={{ color: "var(--brand)" }}
-                  >
-                    {j.job_number}
-                  </Link>
-                  {j.elevation && (
-                    <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-                      {j.elevation}
-                    </div>
-                  )}
-                </td>
-                <td className="text-sm">{comm.get(j.community_id)?.name ?? "—"}</td>
-                <td className="text-sm">
-                  {plan.get(j.plan_id)?.name ?? "—"}
-                  {plan.get(j.plan_id)?.base_price && (
-                    <span className="tnum ml-1 text-xs" style={{ color: "var(--fg-subtle)" }}>
-                      {money(plan.get(j.plan_id)?.base_price)}
-                    </span>
-                  )}
-                </td>
-                <td className="text-sm">
-                  {j.superintendent_id
-                    ? (people.get(j.superintendent_id)?.full_name ?? "—")
-                    : <span style={{ color: "var(--fg-subtle)" }}>Unassigned</span>}
-                </td>
-                <td>
-                  <StatusBadge status={j.status} />
-                  {/* Why it stopped, on the row. A held build with no visible
-                      reason is how three weeks disappear unnoticed. */}
-                  {j.status === "on_hold" && j.hold_reason && (
-                    <div className="mt-0.5 text-xs" style={{ color: "var(--warn)" }}>
-                      {titleCase(j.hold_reason)}
-                      {j.days_since_hold ? ` · ${j.days_since_hold}d` : ""}
-                    </div>
-                  )}
-                  {j.days_waiting_on_permit !== null && (
-                    <div className="mt-0.5 text-xs" style={{ color: "var(--fg-subtle)" }}>
-                      permit {j.days_waiting_on_permit}d
-                    </div>
-                  )}
-                </td>
-                <td className="num text-sm">
-                  {j.start_date ? day(j.start_date) : "—"}
-                  <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-                    {j.actual_completion ? (
-                      <>done {day(j.actual_completion)}</>
-                    ) : j.projected_completion ? (
-                      <span style={j.is_late ? { color: "var(--danger)", fontWeight: 600 } : {}}>
-                        due {day(j.projected_completion)}
-                        {j.is_late && j.days_late ? ` · ${j.days_late}d late` : ""}
-                      </span>
-                    ) : (
-                      "no date"
-                    )}
-                  </div>
-                </td>
+                {shownColumns.map((c) => (
+                  <td key={c.key} className={c.align === "right" ? "num text-sm" : c.key === "job" || c.key === "status" ? undefined : "text-sm"}>
+                    {c.render(j)}
+                  </td>
+                ))}
                 <td className="num">
                   <RowActions
                     job={j}
@@ -530,6 +761,8 @@ export default function JobsPage() {
           communities={communities.data ?? []}
           plans={plans.data ?? []}
           staff={staff.data ?? []}
+          jobTypes={(jobTypes.data ?? []).filter((t) => t.is_active)}
+          onManageTypes={() => setTypesOpen(true)}
           onClose={() => setDialog(null)}
           onCreated={() => {
             setDialog(null);
@@ -559,9 +792,13 @@ export default function JobsPage() {
         <EditHome
           job={dialog.job}
           staff={staff.data ?? []}
+          jobTypes={jobTypes.data ?? []}
           onClose={() => setDialog(null)}
           onDone={() => { setDialog(null); refresh(); }}
         />
+      )}
+      {typesOpen && (
+        <JobTypesDialog onClose={() => setTypesOpen(false)} onChanged={() => jobTypes.reload()} />
       )}
       {confirmDialog}
     </>
@@ -898,9 +1135,63 @@ function CloseHome({ job, onClose, onDone }: { job: Job; onClose: () => void; on
 }
 
 function CancelHome({ job, onClose, onDone }: { job: Job; onClose: () => void; onDone: () => void }) {
-  const { run, error, busy } = useAction(onDone);
+  const toast = useToast();
+  // TC-08: once cancelled, offer to delete the job's time clock time when the company
+  // setting "prompt to delete its time clock shifts" is on and there is time to delete.
+  const [shifts, setShifts] = useState<{ shifts: number; hours: number } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const afterCancel = async () => {
+    try {
+      const c = await jobsPkgApi.shiftCount(job.id);
+      if (c.prompt_on_job_delete && c.shifts > 0) {
+        setShifts({ shifts: c.shifts, hours: c.hours });
+        return;
+      }
+    } catch {
+      /* time clock unavailable: nothing to ask */
+    }
+    onDone();
+  };
+  const { run, error, busy } = useAction(() => void afterCancel());
   const [reason, setReason] = useState<CancellationReason>("buyer_withdrew");
   const [note, setNote] = useState("");
+
+  if (shifts) {
+    return (
+      <Modal open title={`Time clock time on ${job.job_number}`} onClose={onDone}>
+        <div className="space-y-4" data-testid="delete-shifts-prompt">
+          <p className="text-sm">
+            {job.job_number} has {shifts.shifts} time clock shift{shifts.shifts === 1 ? "" : "s"} ({shifts.hours} hours).
+            Delete them as well?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn btn-ghost" onClick={onDone}>
+              Keep the time
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={deleting}
+              onClick={async () => {
+                setDeleting(true);
+                try {
+                  const r = await jobsPkgApi.deleteShifts(job.id);
+                  toast.success(`Deleted ${r.deleted} shift${r.deleted === 1 ? "" : "s"}`);
+                } catch (err) {
+                  toast.error("Could not delete the time", err instanceof Error ? err.message : undefined);
+                } finally {
+                  setDeleting(false);
+                  onDone();
+                }
+              }}
+            >
+              {deleting ? "Deleting…" : "Delete the time"}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal open title={`Cancel ${job.job_number}`} onClose={onClose}>
@@ -917,7 +1208,7 @@ function CancelHome({ job, onClose, onDone }: { job: Job; onClose: () => void; o
           className="rounded-[var(--radius)] px-3 py-2 text-sm"
           style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
         >
-          The plot goes back on the market and a new home can be started on it. This record stays,
+          The lot goes back on the market and a new home can be started on it. This record stays,
           so the cancellation is counted rather than edited away.
         </div>
         <Field label="Why">
@@ -1034,15 +1325,26 @@ function PermitDialog({ job, onClose, onDone }: { job: Job; onClose: () => void;
 function EditHome({
   job,
   staff,
+  jobTypes,
   onClose,
   onDone,
 }: {
   job: Job;
   staff: { id: string; full_name: string }[];
+  jobTypes: JobType[];
   onClose: () => void;
   onDone: () => void;
 }) {
   const { run, error, busy } = useAction(onDone);
+  // A custom job's own identity: its name, type and address.
+  const [custom, setCustom] = useState({
+    name: job.name ?? "",
+    job_type_id: job.job_type_id ?? "",
+    street: job.street ?? "",
+    city: job.city ?? "",
+    state: job.state ?? "",
+    zip: job.zip ?? "",
+  });
   const [superId, setSuperId] = useState(job.superintendent_id ?? "");
   const [elevation, setElevation] = useState(job.elevation ?? "");
   const [due, setDue] = useState(job.projected_completion ?? "");
@@ -1066,6 +1368,11 @@ function EditHome({
       if (due !== (job.projected_completion ?? "")) patch.projected_completion = due || null;
       if (permit !== (job.permit_number ?? "")) patch.permit_number = permit || null;
       if (notes !== (job.notes ?? "")) patch.notes = notes || null;
+      if (job.is_custom) {
+        for (const k of ["name", "job_type_id", "street", "city", "state", "zip"] as const) {
+          if (custom[k] !== (job[k] ?? "") && custom[k].trim()) patch[k] = custom[k].trim();
+        }
+      }
       if (Object.keys(patch).length) await api.updateJob(job.id, patch);
     });
   }
@@ -1073,6 +1380,13 @@ function EditHome({
   return (
     <Modal open title={`Edit ${job.job_number}`} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
+        {job.is_custom && (
+          <CustomJobFields
+            value={custom}
+            onChange={(patch) => setCustom((c) => ({ ...c, ...patch }))}
+            jobTypes={jobTypes.filter((t) => t.is_active || t.id === job.job_type_id)}
+          />
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Superintendent" hint="Whose site this is.">
             <select className="input" value={superId} onChange={(e) => setSuperId(e.target.value)}>
@@ -1134,20 +1448,101 @@ function EditHome({
 
 /* ------------------------------------------------------------- start a home */
 
+/** Name, type and address - what a custom/remodel job has instead of a plot. */
+type CustomFields = { name: string; job_type_id: string; street: string; city: string; state: string; zip: string };
+
+function CustomJobFields({
+  value,
+  onChange,
+  jobTypes,
+  onManageTypes,
+}: {
+  value: CustomFields;
+  onChange: (patch: Partial<CustomFields>) => void;
+  jobTypes: JobType[];
+  onManageTypes?: () => void;
+}) {
+  const set = (k: keyof CustomFields) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    onChange({ [k]: e.target.value });
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Job name" hint="What the office and the client call it.">
+          <input
+            className="input"
+            name="job_name"
+            value={value.name}
+            onChange={set("name")}
+            required
+            maxLength={200}
+            placeholder="Alarcon ADU & Addition"
+          />
+        </Field>
+        <Field label="Job type">
+          <div className="flex gap-1.5">
+            <select className="input" name="job_type_id" value={value.job_type_id} onChange={set("job_type_id")}>
+              <option value="">Not set</option>
+              {jobTypes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            {onManageTypes && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onManageTypes} title="Manage job types">
+                Manage
+              </button>
+            )}
+          </div>
+        </Field>
+      </div>
+      <Field label="Street address">
+        <input className="input" name="street" value={value.street} onChange={set("street")} maxLength={300} placeholder="6627 Lassitter Rd" />
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-[2fr_1fr_1fr]">
+        <Field label="City">
+          <input className="input" name="city" value={value.city} onChange={set("city")} maxLength={120} />
+        </Field>
+        <Field label="State">
+          <input className="input" name="state" value={value.state} onChange={set("state")} maxLength={64} placeholder="CA" />
+        </Field>
+        <Field label="ZIP">
+          <input className="input" name="zip" value={value.zip} onChange={set("zip")} maxLength={20} />
+        </Field>
+      </div>
+    </>
+  );
+}
+
 function StartHome({
   communities,
   plans,
   staff,
+  jobTypes,
+  onManageTypes,
   onClose,
   onCreated,
 }: {
   communities: { id: string; name: string }[];
   plans: { id: string; name: string; base_price?: string }[];
   staff: { id: string; full_name: string }[];
+  jobTypes: JobType[];
+  onManageTypes: () => void;
   onClose: () => void;
   onCreated: () => void;
 }) {
   const toast = useToast();
+  // Most work is custom builds and remodels with their own address; a home on a
+  // community plot is the other way in, and works exactly as it always did.
+  const [mode, setMode] = useState<"custom" | "plot">("custom");
+  const [custom, setCustom] = useState<CustomFields>({
+    name: "",
+    job_type_id: "",
+    street: "",
+    city: "",
+    state: "",
+    zip: "",
+  });
   const [communityId, setCommunityId] = useState("");
   const [lotId, setLotId] = useState("");
   const [planId, setPlanId] = useState("");
@@ -1174,13 +1569,26 @@ function StartHome({
     setError(null);
     setBusy(true);
     try {
-      const job = await api.createJob({
-        community_id: communityId,
-        lot_id: lotId,
-        plan_id: planId,
-        elevation: elevation || undefined,
-        superintendent_id: superId || undefined,
-      } as never);
+      const opt = (v: string) => v.trim() || undefined;
+      const job = await api.createJob(
+        mode === "custom"
+          ? {
+              name: custom.name.trim(),
+              job_type_id: custom.job_type_id || undefined,
+              street: opt(custom.street),
+              city: opt(custom.city),
+              state: opt(custom.state),
+              zip: opt(custom.zip),
+              superintendent_id: superId || undefined,
+            }
+          : {
+              community_id: communityId,
+              lot_id: lotId,
+              plan_id: planId,
+              elevation: elevation || undefined,
+              superintendent_id: superId || undefined,
+            },
+      );
       toast.success(`${job.job_number} created`);
       onCreated();
     } catch (err) {
@@ -1191,8 +1599,38 @@ function StartHome({
   }
 
   return (
-    <Modal open title="Start a home" onClose={onClose}>
+    <Modal open title="Start a job" onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
+        <div className="flex gap-1.5" role="tablist" aria-label="Kind of job">
+          {(
+            [
+              { key: "custom", label: "Custom job" },
+              { key: "plot", label: "On a community lot" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.key}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.key}
+              className="btn btn-ghost btn-sm"
+              onClick={() => setMode(m.key)}
+              style={mode === m.key ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 } : {}}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+
+        {mode === "custom" ? (
+          <CustomJobFields
+            value={custom}
+            onChange={(patch) => setCustom((c) => ({ ...c, ...patch }))}
+            jobTypes={jobTypes}
+            onManageTypes={onManageTypes}
+          />
+        ) : (
+        <>
         <Field label="Community">
           <select
             className="input"
@@ -1213,11 +1651,11 @@ function StartHome({
         </Field>
 
         <Field
-          label="Plot"
+          label="Lot"
           hint={
             communityId && available.length === 0
-              ? "No free plots in this community — every one already has a home on it."
-              : "Only plots with no live home on them."
+              ? "No free lots in this community — every one already has a home on it."
+              : "Only lots with no live home on them."
           }
         >
           <select
@@ -1230,7 +1668,7 @@ function StartHome({
             <option value="">Choose…</option>
             {available.map((l) => (
               <option key={l.id} value={l.id}>
-                Plot {l.lot_number}
+                Lot {l.lot_number}
                 {l.address ? ` — ${l.address}` : ""}
                 {l.status === "sold" ? " (sold)" : l.status === "held" ? " (on hold)" : l.status === "not_released" ? " (not released)" : ""}
               </option>
@@ -1269,6 +1707,8 @@ function StartHome({
             )}
           </Field>
         </div>
+        </>
+        )}
 
         <Field label="Superintendent" hint="Can be set later.">
           <select className="input" value={superId} onChange={(e) => setSuperId(e.target.value)}>
@@ -1282,7 +1722,7 @@ function StartHome({
         </Field>
 
         <p className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-          The home starts as <Badge tone="neutral">Planned</Badge>. Selling it, permitting it and
+          The job starts as <Badge tone="neutral">Planned</Badge>. Selling it, permitting it and
           putting it on site are each their own step.
         </p>
 
@@ -1292,7 +1732,7 @@ function StartHome({
             Cancel
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? "Creating…" : "Start the home"}
+            {busy ? "Creating…" : mode === "custom" ? "Start the job" : "Start the home"}
           </button>
         </div>
       </form>

@@ -9,6 +9,8 @@ import { useToast } from "@/components/Toast";
 import { ErrorNote, Field, Modal, titleCase } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { User } from "@/types/api";
+import { ReportFavourites } from "@/components/setupplus/ReportFavourites";
+import { LicenseBadge, UserLicenseFields, licenseFormError, useLicenseForm } from "@/components/setupplus/UserLicenseFields";
 
 /* ---------------------------------------------------------------- avatar */
 
@@ -74,6 +76,7 @@ export function ProfileButton({
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -146,6 +149,17 @@ export function ProfileButton({
             <Icons.warranty size={15} />
             Change password
           </button>
+          <button
+            className="menu-item"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              setReportsOpen(true);
+            }}
+          >
+            <Icons.chevron size={15} />
+            My report favourites
+          </button>
 
           <div className="profile-menu-sep" />
 
@@ -163,6 +177,9 @@ export function ProfileButton({
         onUpdated={onUpdated}
       />
       <ChangePassword open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+      <Modal open={reportsOpen} title="My report favourites" onClose={() => setReportsOpen(false)}>
+        {reportsOpen && <ReportFavourites compact />}
+      </Modal>
     </div>
   );
 }
@@ -192,6 +209,8 @@ function EditProfile({
   const [preview, setPreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // pkg_setupplus #3: licence + commission on my profile
+  const lic = useLicenseForm(open ? "me" : null);
 
   // Re-seed the form whenever it is reopened, so a cancel does not linger.
   useEffect(() => {
@@ -245,7 +264,13 @@ function EditProfile({
 
   async function save() {
     setError(null);
+    const licErr = licenseFormError(lic.form);
+    if (licErr) {
+      setError(licErr);
+      throw new Error(licErr);
+    }
     try {
+      await lic.save("me");
       const updated = await api.updateProfile({
         full_name: form.full_name,
         job_title: form.job_title || undefined,
@@ -333,6 +358,9 @@ function EditProfile({
           <Field label="Email" hint="Ask an administrator to change your email or role.">
             <input className="input" value={user.email} disabled readOnly />
           </Field>
+
+          <LicenseBadge license={lic.profile?.license} />
+          <UserLicenseFields form={lic.form} onChange={lic.setForm} />
 
           {error && <ErrorNote message={error} />}
 

@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { Button } from "@/components/Button";
 import { AnimatedNumber, useConfirm } from "@/components/feedback";
+import { BillsPanel } from "@/components/pkg/pkg_finance/BillsPanel";
 import { useToast } from "@/components/Toast";
 import {
   Badge,
@@ -37,6 +38,9 @@ type Prompt =
   | { kind: "pay"; inv: Invoice };
 
 export default function InvoicesPage() {
+  // Bills pipeline (pkg_finance PO-04/05/06) is the default; the approvals and
+  // payments board below is the existing payables workflow.
+  const [mode, setMode] = useState<"bills" | "approvals">("bills");
   const [view, setView] = useState<View>("");
   const [jobFilter, setJobFilter] = useState("");
   const [vendorFilter, setVendorFilter] = useState("");
@@ -104,14 +108,23 @@ export default function InvoicesPage() {
   return (
     <>
       <PageHeader
-        title="Invoices"
-        subtitle="Approving an invoice turns committed cost into actual cost. Billing above the PO, paying without a waiver, or paying a disputed invoice is refused — and any override is written onto the invoice with who made it and why."
+        title="Bills"
+        subtitle="Bills from subs and vendors, with or without a PO. Approving a bill turns committed cost into actual cost. Billing above the PO, paying without a waiver, or paying a disputed bill is refused — and any override is written onto the bill with who made it and why."
         action={
-          <Button variant="primary" icon="invoices" onClick={() => setOpen(true)}>
-            Receive invoice
-          </Button>
+          mode === "approvals" ? (
+            <Button variant="primary" icon="invoices" onClick={() => setOpen(true)}>
+              Receive invoice against a PO
+            </Button>
+          ) : undefined
         }
       />
+      <div className="mb-5 flex flex-wrap gap-1.5" role="tablist" aria-label="Bills view">
+        {([["bills", "Bills"], ["approvals", "Approvals & payments"]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={mode === k} className="btn btn-ghost btn-sm" onClick={() => setMode(k)}
+            style={mode === k ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 } : {}}>{label}</button>
+        ))}
+      </div>
+      {mode === "bills" ? <BillsPanel onChanged={reload} /> : <>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
@@ -233,9 +246,9 @@ export default function InvoicesPage() {
           >
             {rows.map((inv) => (
               <tr key={inv.id} style={inv.is_overdue ? { background: "var(--danger-soft)" } : undefined}>
-                <td>
-                  <div className="font-medium">{inv.invoice_number}</div>
-                  <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                <td style={{ minWidth: "13rem" }}>
+                  <div className="font-medium whitespace-nowrap">{inv.invoice_number}</div>
+                  <div className="text-xs whitespace-nowrap" style={{ color: "var(--fg-subtle)" }}>
                     {day(inv.invoice_date)}
                     {inv.due_date && inv.status !== "paid" && inv.status !== "void" && ` · due ${day(inv.due_date)}`}
                     {inv.paid_date && ` · paid ${day(inv.paid_date)}`}
@@ -246,12 +259,12 @@ export default function InvoicesPage() {
                     </div>
                   )}
                 </td>
-                <td>
+                <td className="whitespace-nowrap">
                   <Link href={`/jobs/${inv.job_id}`} style={{ color: "var(--brand)" }}>
                     {job.get(inv.job_id)?.job_number ?? "—"}
                   </Link>
                 </td>
-                <td>{vendor.get(inv.vendor_id)?.name ?? "—"}</td>
+                <td style={{ minWidth: "11rem" }}>{vendor.get(inv.vendor_id)?.name ?? "—"}</td>
                 <td>
                   <div className="flex flex-wrap items-center gap-1">
                     <StatusBadge status={inv.status} />
@@ -297,8 +310,8 @@ export default function InvoicesPage() {
                     </div>
                   )}
                 </td>
-                <td className="num">{money(inv.total)}</td>
-                <td className="num">
+                <td className="num whitespace-nowrap">{money(inv.total)}</td>
+                <td className="num whitespace-nowrap">
                   {Number(inv.retainage_amount) > 0 ? (
                     <span style={{ color: "var(--warn)" }}>{money(inv.retainage_amount)}</span>
                   ) : inv.retainage_released_date ? (
@@ -307,7 +320,7 @@ export default function InvoicesPage() {
                     <span style={{ color: "var(--fg-subtle)" }}>—</span>
                   )}
                 </td>
-                <td className="num">
+                <td className="num whitespace-nowrap">
                   {Number(inv.cis_deduction) > 0 ? (
                     <span title={`${Number(inv.cis_rate)}% of ${money(inv.labour_amount)} labour`}>
                       {money(inv.cis_deduction)}
@@ -318,8 +331,8 @@ export default function InvoicesPage() {
                     <span style={{ color: "var(--fg-subtle)" }}>—</span>
                   )}
                 </td>
-                <td className="num font-medium">{money(inv.net_payable)}</td>
-                <td className="num">
+                <td className="num font-medium whitespace-nowrap">{money(inv.net_payable)}</td>
+                <td className="num w-px whitespace-nowrap">
                   <div className="flex justify-end gap-1">
                     {inv.status === "received" && (
                       <Button variant="primary" size="sm" loadingText="Approving…" onClick={() => approve(inv)}>
@@ -398,6 +411,7 @@ export default function InvoicesPage() {
           </DataTable>
         )}
       </Card>
+      </>}
 
       <NewInvoice
         open={open}

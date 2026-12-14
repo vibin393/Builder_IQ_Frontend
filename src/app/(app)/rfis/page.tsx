@@ -17,8 +17,11 @@ import {
   day,
   titleCase,
 } from "@/components/ui";
+import { useUser } from "@/components/AppShell";
+import { ExportButton } from "@/components/shared/ExportButton";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { canReadOperational } from "@/lib/roles";
 import type { BallInCourt, RFI, RFICategory } from "@/types/api";
 
 const CATEGORIES: RFICategory[] = [
@@ -65,10 +68,28 @@ export default function RFIsPage() {
       }),
     [jobFilter, statusFilter, courtFilter, categoryFilter, overdueOnly],
   );
-  const summary = useAsync(() => api.rfiSummary(jobFilter || undefined), [jobFilter]);
-  const jobs = useAsync(() => api.jobOptions(), []);
-  const vendors = useAsync(() => api.listVendors(), []);
-  const codes = useAsync(() => api.listCostCodes(), []);
+  // The external architect may read the RFI list but not jobs/vendors/cost codes
+  // or the summary — gate those so its page fires no call the backend will 403.
+  const canOps = canReadOperational(useUser()?.role);
+  const summary = useAsync(
+    () =>
+      canOps
+        ? api.rfiSummary(jobFilter || undefined)
+        : Promise.resolve(null as unknown as Awaited<ReturnType<typeof api.rfiSummary>>),
+    [jobFilter, canOps],
+  );
+  const jobs = useAsync(
+    () => (canOps ? api.jobOptions() : Promise.resolve([] as Awaited<ReturnType<typeof api.jobOptions>>)),
+    [canOps],
+  );
+  const vendors = useAsync(
+    () => (canOps ? api.listVendors() : Promise.resolve([] as Awaited<ReturnType<typeof api.listVendors>>)),
+    [canOps],
+  );
+  const codes = useAsync(
+    () => (canOps ? api.listCostCodes() : Promise.resolve([] as Awaited<ReturnType<typeof api.listCostCodes>>)),
+    [canOps],
+  );
 
   const [newOpen, setNewOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,9 +145,26 @@ export default function RFIsPage() {
         title="RFIs"
         subtitle="Questions that must be answered before work can proceed. Every one names whose court the ball is in, so nothing sits unowned."
         action={
-          <button className="btn btn-primary" onClick={() => setNewOpen(true)}>
-            Raise an RFI
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <ExportButton
+              filename="rfis.csv"
+              rows={rfis.data ?? []}
+              columns={[
+                { key: "rfi_number", label: "RFI" },
+                { key: "subject", label: "Subject" },
+                { key: "home", label: "Home", value: (r) => job.get(r.job_id)?.job_number ?? "" },
+                { key: "source", label: "Raised from", value: (r) => ((r as RFI & { source_type?: string | null }).source_type ?? "").replace(/_/g, " ") },
+                { key: "ball_in_court", label: "Ball in court" },
+                { key: "status", label: "Status" },
+                { key: "due_on", label: "Due" },
+                { key: "days_open", label: "Days open" },
+                { key: "response_count", label: "Responses" },
+              ]}
+            />
+            <button className="btn btn-primary" onClick={() => setNewOpen(true)}>
+              Raise an RFI
+            </button>
+          </div>
         }
       />
 
@@ -270,6 +308,9 @@ export default function RFIsPage() {
                     {r.is_blocking && r.status === "open" && <Badge tone="danger">Blocking</Badge>}
                     {r.priority === "urgent" && <Badge tone="danger">Urgent</Badge>}
                     {r.cost_impact && <Badge tone="warn">Cost impact</Badge>}
+                    {(r as RFI & { source_type?: string | null }).source_type && (
+                      <Badge tone="brand">From {((r as RFI & { source_type?: string | null }).source_type ?? "").replace(/_/g, " ")}</Badge>
+                    )}
                     {r.schedule_impact_days > 0 && <Badge tone="warn">+{r.schedule_impact_days}d</Badge>}
                     {r.response_count > 0 && (
                       <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>

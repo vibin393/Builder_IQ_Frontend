@@ -17,6 +17,9 @@ import {
   money,
   titleCase,
 } from "@/components/ui";
+import { Attachments } from "@/components/files/Attachments";
+import { ClaimExtras } from "@/components/pkg/pkg_changes/ClaimExtras";
+import { WarrantyCoveragePanel } from "@/components/setupplus/WarrantySetup";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
 import type { CoverageStatus, Priority, ServiceOrder, WarrantyRequest } from "@/types/api";
@@ -67,6 +70,9 @@ export default function WarrantyDetailPage() {
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <ClaimDetails r={r} onChange={reload} />
+          <Card title="Attachments">
+            <Attachments entityType="warranty_request" entityId={r.id} jobId={r.job_id} title="Files" />
+          </Card>
           <ServiceOrders r={r} vendors={vendors.data ?? []} onChange={reload} />
           <Appointments r={r} vendors={vendors.data ?? []} users={users.data ?? []} onChange={reload} />
           <ActivityLog r={r} onChange={reload} />
@@ -74,6 +80,8 @@ export default function WarrantyDetailPage() {
 
         <div className="space-y-6">
           <ActionsPanel r={r} onChange={reload} />
+          <WarrantyCoveragePanel requestId={r.id} canEdit={!["closed", "declined"].includes(r.status)} onChange={reload} />
+          <ClaimExtras requestId={r.id} jobId={r.job_id} />
           <CoverageCard jobId={r.job_id} />
         </div>
       </div>

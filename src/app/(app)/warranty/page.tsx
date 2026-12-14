@@ -22,6 +22,7 @@ import {
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
 import type { CoverageStatus, Priority, WarrantyCategory } from "@/types/api";
+import { setupApi } from "@/lib/pkg/pkg_setupplus";
 
 const CATEGORIES: WarrantyCategory[] = [
   "structural", "roofing", "plumbing", "electrical", "heating", "exterior",
@@ -64,6 +65,8 @@ export default function WarrantyPage() {
 
   const job = byId(jobs.data);
   const s = summary.data;
+  // pkg_setupplus #71: configured category names
+  const reqCats = useAsync(() => setupApi.requestCategories(), [requests.data]);
 
   function setFilter(key: keyof typeof filters, value: string) {
     setFilters((f) => ({ ...f, [key]: value || undefined }));
@@ -193,7 +196,7 @@ export default function WarrantyPage() {
                       <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>{r.location}</div>
                     )}
                   </td>
-                  <td><Badge tone="neutral">{titleCase(r.category)}</Badge></td>
+                  <td><Badge tone="neutral">{reqCats.data?.[r.id]?.name ?? titleCase(r.category)}</Badge></td>
                   <td><Badge tone={priorityTone(r.priority)}>{titleCase(r.priority)}</Badge></td>
                   <td><Badge tone={coverageTone(r.coverage)}>{titleCase(r.coverage)}</Badge></td>
                   <td className="text-sm">
@@ -273,6 +276,8 @@ function NewClaim({
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("normal");
   const [category, setCategory] = useState("other");
+  const wcats = useAsync(() => setupApi.wCategories(true), []);
+  const [catId, setCatId] = useState("");
   const [reportedVia, setReportedVia] = useState("portal");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -282,15 +287,17 @@ function NewClaim({
     setBusy(true);
     setError(null);
     try {
-      await api.createWarrantyRequest({
+      const chosen = (wcats.data ?? []).find((c) => c.id === catId);
+      const created = await api.createWarrantyRequest({
         job_id: jobId,
         title,
         location: location || undefined,
         description: description || undefined,
         priority,
-        category,
+        category: chosen?.legacy_category ?? category,
         reported_via: reportedVia,
       });
+      if (chosen && chosen.key !== chosen.legacy_category) await setupApi.setRequestCategory(created.id, chosen.id);
       onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not log the claim");
@@ -315,11 +322,20 @@ function NewClaim({
         </Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Category">
-            <select className="input" value={category} onChange={(e) => setCategory(e.target.value)}>
-              {CATEGORIES.map((x) => (
-                <option key={x} value={x}>{titleCase(x)}</option>
-              ))}
-            </select>
+            {wcats.data && wcats.data.length ? (
+              <select className="input" name="w_category" value={catId} onChange={(e) => setCatId(e.target.value)}>
+                <option value="">Other</option>
+                {wcats.data.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            ) : (
+              <select className="input" value={category} onChange={(e) => setCategory(e.target.value)}>
+                {CATEGORIES.map((x) => (
+                  <option key={x} value={x}>{titleCase(x)}</option>
+                ))}
+              </select>
+            )}
           </Field>
           <Field label="Priority">
             <select className="input" value={priority} onChange={(e) => setPriority(e.target.value)}>

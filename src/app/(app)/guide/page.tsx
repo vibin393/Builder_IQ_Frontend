@@ -255,7 +255,7 @@ export default function GuidePage() {
 
       {/* ---------------------------------------------------------- screens */}
       {tab === "Every screen" && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid items-start gap-4 lg:grid-cols-2">
           {screens.map(([path, e]) => (
             <Card key={path} title={e.title}>
               <p className="text-sm" style={{ color: "var(--fg-muted)" }}>

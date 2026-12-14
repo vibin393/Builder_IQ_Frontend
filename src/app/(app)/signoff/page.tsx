@@ -66,7 +66,9 @@ function approvalTone(s: SelectionApprovalStatus): Tone {
 }
 
 function jobLabel(j: Job): string {
-  return j.elevation ? `${j.job_number} · ${j.elevation}` : j.job_number;
+  // A custom job's name, else the plot home's elevation label.
+  const name = j.name || j.elevation;
+  return name ? `${j.job_number} · ${name}` : j.job_number;
 }
 
 export default function SignoffPage() {

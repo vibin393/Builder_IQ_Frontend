@@ -5,10 +5,15 @@ import { useState } from "react";
 import { Button } from "@/components/Button";
 import { useConfirm } from "@/components/feedback";
 import { useToast } from "@/components/Toast";
+import Link from "next/link";
+
+import { platformApi } from "@/lib/pkg/pkg_platform";
 import { Badge, Card, DataTable, ErrorNote, Field, Loading, Menu, Modal, PageHeader, StatTile, day, titleCase } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import type { User } from "@/types/api";
+import { setupApi } from "@/lib/pkg/pkg_setupplus";
+import { LicenseBadge, UserLicenseFields, licenseFormError, useLicenseForm } from "@/components/setupplus/UserLicenseFields";
 
 /** Grouped the way the two source products divide people: the builder's own
     staff, then the people who work *with* them. External roles never see money. */
@@ -44,6 +49,8 @@ function ago(iso: string | null | undefined): string {
   return day(iso);
 }
 
+type UserX = User & { custom_role_id?: string | null; totp_enabled?: boolean };
+
 export default function UsersPage() {
   const [search, setSearch] = useState("");
   const [role, setRole] = useState("");
@@ -57,6 +64,14 @@ export default function UsersPage() {
   const me = useAsync(() => api.me(), []);
   const [editing, setEditing] = useState<User | "new" | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
+  // pkg_platform: custom roles (SET-02) and two-factor reset (SET-06)
+  const customRoles = useAsync(() => platformApi.roles(), []);
+  // pkg_setupplus #3: licence expiry badges
+  const profiles = useAsync(() => setupApi.profiles(), []);
+  const licence = new Map((profiles.data ?? []).map((p) => [p.user_id, p.license]));
+  const roleName = new Map((customRoles.data ?? []).map((r) => [r.id, r.name]));
+  const [roleFor, setRoleFor] = useState<User | null>(null);
+  const [roleChoice, setRoleChoice] = useState("");
   const toast = useToast();
   const { confirm: ask, dialog } = useConfirm();
   const s = summary.data;
@@ -67,6 +82,7 @@ export default function UsersPage() {
   function reload() {
     users.reload();
     summary.reload();
+    profiles.reload();
   }
 
   function toggleActive(u: User) {
@@ -98,9 +114,13 @@ export default function UsersPage() {
         title="Users"
         subtitle="Staff accounts and portal logins. A trade or homeowner account only ever sees its own work — never a budget or a contract price. Only an owner can grant owner, and nobody can lock themselves out."
         action={
-          <Button variant="primary" onClick={() => setEditing("new")}>
-            Add user
-          </Button>
+          <>
+            <Link href="/settings/roles" className="btn btn-ghost">Roles</Link>
+            <Link href="/directory" className="btn btn-ghost">Invite to portal</Link>
+            <Button variant="primary" onClick={() => setEditing("new")}>
+              Add user
+            </Button>
+          </>
         }
       />
 
@@ -192,6 +212,11 @@ export default function UsersPage() {
                   </td>
                   <td>
                     <Badge tone={EXTERNAL.has(u.role) ? "warn" : u.role === "owner" ? "brand" : "neutral"}>{titleCase(u.role)}</Badge>
+                    {(u as UserX).custom_role_id && (
+                      <span className="ml-1"><Badge tone="brand">{roleName.get((u as UserX).custom_role_id!) ?? "Custom role"}</Badge></span>
+                    )}
+                    {(u as UserX).totp_enabled && <span className="ml-1"><Badge tone="ok">2FA</Badge></span>}
+                    <span className="ml-1"><LicenseBadge license={licence.get(u.id)} /></span>
                     {!u.is_active && (
                       <span className="ml-1">
                         <Badge tone="neutral">disabled</Badge>
@@ -212,6 +237,16 @@ export default function UsersPage() {
                         items={[
                           { label: "Edit…", run: () => setEditing(u) },
                           { label: "Set a temporary password…", run: () => setResetting(u) },
+                          ...(!self && !EXTERNAL.has(u.role) && u.role !== "owner"
+                            ? [{ label: "Custom role…", run: () => { setRoleFor(u); setRoleChoice((u as UserX).custom_role_id ?? ""); } }]
+                            : []),
+                          ...((u as UserX).totp_enabled
+                            ? [{ label: "Reset two-factor sign-in", run: () => ask({
+                                title: `Reset two-factor for ${u.full_name}?`, confirmLabel: "Reset", tone: "danger",
+                                body: "They can sign in with just their password and set it up again.",
+                                onConfirm: async () => { await platformApi.reset2fa(u.id); toast.success("Two-factor reset"); reload(); },
+                              }) }]
+                            : []),
                           ...(!self
                             ? [{ label: u.is_active ? "Disable…" : "Re-enable…", tone: u.is_active ? ("danger" as const) : undefined, run: () => toggleActive(u) }]
                             : []),
@@ -255,11 +290,40 @@ export default function UsersPage() {
         />
       )}
       {resetting && <ResetDialog user={resetting} onClose={() => setResetting(null)} />}
+      <RoleDialog user={roleFor} roles={customRoles.data ?? []} value={roleChoice} onChange={setRoleChoice} onClose={() => setRoleFor(null)} onDone={() => { setRoleFor(null); reload(); customRoles.reload(); }} />
       {dialog}
     </>
   );
 }
 
+function RoleDialog({ user, roles, value, onChange, onClose, onDone }: {
+  user: User | null; roles: { id: string; name: string; base_role: string }[]; value: string;
+  onChange: (v: string) => void; onClose: () => void; onDone: () => void;
+}) {
+  const toast = useToast();
+  async function save() {
+    if (!user) return;
+    try {
+      await platformApi.assignRole(user.id, value || null);
+      toast.success(value ? "Custom role assigned" : "Custom role removed");
+      onDone();
+    } catch (e) { toast.error("Not changed", e instanceof Error ? e.message : undefined); }
+  }
+  return (
+    <Modal open={user !== null} title={`Custom role — ${user?.full_name ?? ""}`} onClose={onClose}>
+      <Field label="Custom role" hint="A custom role sets the base role and limits module access. Manage roles in Settings › Role management.">
+        <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+          <option value="">None — standard {user ? titleCase(user.role) : ""} access</option>
+          {roles.map((r) => <option key={r.id} value={r.id}>{r.name} (based on {r.base_role})</option>)}
+        </select>
+      </Field>
+      <div className="mt-5 flex justify-end gap-2">
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" onClick={save}>Save</button>
+      </div>
+    </Modal>
+  );
+}
 function UserDialog({
   user,
   self,
@@ -283,13 +347,20 @@ function UserDialog({
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const lic = useLicenseForm(user ? user.id : null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const licErr = licenseFormError(lic.form);
+    if (licErr) {
+      setError(licErr);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       if (user) {
+        await lic.save(user.id);
         await api.updateUser(user.id, {
           full_name: f.full_name,
           ...(self ? {} : { role: f.role }),
@@ -298,7 +369,7 @@ function UserDialog({
         });
         onDone(`${f.full_name} updated`);
       } else {
-        await api.createUser({
+        const created = await api.createUser({
           email: f.email,
           full_name: f.full_name,
           password: f.password,
@@ -306,6 +377,7 @@ function UserDialog({
           job_title: f.job_title || undefined,
           phone: f.phone || undefined,
         });
+        await lic.save(created.id);
         onDone(`${f.full_name} added — share their temporary password with them`);
       }
     } catch (err) {
@@ -354,6 +426,7 @@ function UserDialog({
             <input className="input" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} maxLength={40} />
           </Field>
         </div>
+        {!EXTERNAL.has(f.role) && <UserLicenseFields form={lic.form} onChange={lic.setForm} />}
         {error && <ErrorNote message={error} />}
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" className="btn btn-ghost" onClick={onClose}>

@@ -29,6 +29,7 @@ import {
   StatusBadge,
   titleCase,
 } from "@/components/ui";
+import { FINANCIAL_REPORTS, FinancialReport, type FinancialReportKind } from "@/components/pkg/pkg_finance/FinancialReports";
 import { api } from "@/lib/api";
 import { downloadCsv, downloadExcel, downloadJson, printReport, type Cell } from "@/lib/download";
 import { useAsync } from "@/lib/hooks";
@@ -67,6 +68,8 @@ export default function ReportsPage() {
   const campaigns = useAsync(() => api.campaignPerformance(), []);
 
   const [section, setSection] = useState<SectionId>("margin");
+  // Financial reports (pkg_finance RPT-01..04) render on their own ReportShell.
+  const [finSection, setFinSection] = useState<FinancialReportKind | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" }>({
@@ -271,22 +274,32 @@ export default function ReportsPage() {
       />
 
       {/* --------------------------------------------------------- sections */}
-      <div className="report-tabs">
+      {/* Operational and financial report tabs share one wrapping bar, so a second
+          line sits tight under the first instead of a separate block with its own gap. */}
+      <div className="report-tabs report-tabs-wrap">
         {SECTIONS.map((s) => {
           const Icon = Icons[s.icon];
           return (
             <button
               key={s.id}
-              className={`report-tab ${section === s.id ? "is-active" : ""}`}
-              onClick={() => setSection(s.id)}
+              className={`report-tab ${!finSection && section === s.id ? "is-active" : ""}`}
+              onClick={() => { setSection(s.id); setFinSection(null); }}
             >
               <Icon size={15} />
               {s.label}
             </button>
           );
         })}
+        <span className="report-tabs-sep" aria-hidden="true" />
+        {FINANCIAL_REPORTS.map((r) => (
+          <button key={r.id} className={`report-tab ${finSection === r.id ? "is-active" : ""}`} onClick={() => setFinSection(r.id)}>
+            <Icons.accounting size={15} />
+            {r.label}
+          </button>
+        ))}
       </div>
 
+      {finSection ? <FinancialReport key={finSection} kind={finSection} /> : <>
       {/* ============================================================ margin */}
       {section === "margin" && (
         <>
@@ -364,7 +377,7 @@ export default function ReportsPage() {
             </div>
           )}
 
-          <div className="mb-6 grid gap-5 lg:grid-cols-3">
+          <div className="dash-grid mb-6 grid gap-5 lg:grid-cols-3">
             <div className="lg:col-span-2">
               <Card title="Budget, committed and actual">
                 {margin.loading ? (
@@ -379,14 +392,16 @@ export default function ReportsPage() {
                 )}
               </Card>
             </div>
-            <Card title="Budget consumed">
-              <RadialGauge
-                value={totals.committed}
-                total={totals.budget}
-                label="Committed"
-                sublabel={`${money(Math.max(totals.budget - totals.committed, 0))} left`}
-              />
-            </Card>
+            <div>
+              <Card title="Budget consumed">
+                <RadialGauge
+                  value={totals.committed}
+                  total={totals.budget}
+                  label="Committed"
+                  sublabel={`${money(Math.max(totals.budget - totals.committed, 0))} left`}
+                />
+              </Card>
+            </div>
           </div>
 
           <Card title="By home" padded={false}>
@@ -660,6 +675,7 @@ export default function ReportsPage() {
         Showing <Badge tone="brand">{active.title}</Badge> · {active.rows.length} rows ·
         exports reflect the filters applied above.
       </p>
+      </>}
     </>
   );
 }

@@ -6,6 +6,7 @@ import { Button } from "@/components/Button";
 import { ErrorNote, Field, Modal } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { US_STATES } from "@/lib/pkg/pkg_jobs";
 import type { Community, CommunityInput, CommunityStatus } from "@/types/api";
 
 export const COMMUNITY_STATUSES: { value: CommunityStatus; label: string }[] = [
@@ -36,6 +37,7 @@ export function CommunityForm({
     address: community?.address ?? "",
     city: community?.city ?? "",
     county: community?.county ?? "",
+    state: (community as (Community & { state?: string | null }) | null | undefined)?.state ?? "",
     postcode: community?.postcode ?? "",
     local_authority: community?.local_authority ?? "",
     planned_plots: community?.planned_plots?.toString() ?? "",
@@ -57,13 +59,14 @@ export function CommunityForm({
     setBusy(true);
     setError(null);
     const blank = (v: string) => (v.trim() ? v.trim() : null);
-    const body: CommunityInput = {
+    const body: CommunityInput & { state?: string | null } = {
       code: form.code.trim(),
       name: form.name.trim(),
       status: form.status as CommunityStatus,
       address: blank(form.address),
       city: blank(form.city),
       county: blank(form.county),
+      state: blank(form.state),
       postcode: blank(form.postcode),
       local_authority: blank(form.local_authority),
       planned_plots: form.planned_plots ? Number(form.planned_plots) : null,
@@ -96,7 +99,7 @@ export function CommunityForm({
             <input className="input" value={form.name} onChange={set("name")} required maxLength={200} placeholder="Ashwood Park" />
           </Field>
         </div>
-        <Field label="Status" hint="Sold out and closed are checked against the plots before they are accepted.">
+        <Field label="Status" hint="Sold out and closed are checked against the lots before they are accepted.">
           <select className="input" value={form.status} onChange={set("status")}>
             {COMMUNITY_STATUSES.map((s) => (
               <option key={s.value} value={s.value}>
@@ -108,22 +111,32 @@ export function CommunityForm({
         <Field label="Site / sales office address">
           <input className="input" value={form.address} onChange={set("address")} maxLength={300} />
         </Field>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Town">
-            <input className="input" value={form.city} onChange={set("city")} maxLength={120} placeholder="Wimborne" />
+        <div className="grid gap-4 sm:grid-cols-4">
+          <Field label="City">
+            <input className="input" name="city" value={form.city} onChange={set("city")} maxLength={120} placeholder="San Marcos" />
           </Field>
           <Field label="County">
-            <input className="input" value={form.county} onChange={set("county")} maxLength={80} placeholder="Dorset" />
+            <input className="input" name="county" value={form.county} onChange={set("county")} maxLength={80} placeholder="San Diego" />
           </Field>
-          <Field label="Postcode">
-            <input className="input" value={form.postcode} onChange={set("postcode")} maxLength={20} placeholder="BH21 1AA" />
+          <Field label="State">
+            <select className="input" name="state" value={form.state} onChange={set("state")}>
+              <option value="">—</option>
+              {US_STATES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="ZIP">
+            <input className="input" name="postcode" value={form.postcode} onChange={set("postcode")} maxLength={20} placeholder="92078" />
           </Field>
         </div>
         <Field label="Local planning authority" hint="Where the consent, its conditions and any S106 sit.">
           <input className="input" value={form.local_authority} onChange={set("local_authority")} maxLength={120} placeholder="Dorset Council" />
         </Field>
         <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Consented plots">
+          <Field label="Approved lots">
             <input className="input" type="number" min={0} value={form.planned_plots} onChange={set("planned_plots")} />
           </Field>
           <Field label="Target sales / month" hint="From the land appraisal.">
@@ -185,7 +198,7 @@ export function PlotBar({
     { key: "available", n: counts.available, color: "var(--brand)", label: "for sale" },
     { key: "not_released", n: counts.not_released, color: "var(--border)", label: "not released" },
   ];
-  if (!counts.total) return <span style={{ color: "var(--fg-subtle)" }}>No plots</span>;
+  if (!counts.total) return <span style={{ color: "var(--fg-subtle)" }}>No lots</span>;
   return (
     <div className="min-w-[10rem]">
       <div className="flex h-2 overflow-hidden rounded-full" style={{ background: "var(--neutral-soft)" }}>

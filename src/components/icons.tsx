@@ -396,6 +396,56 @@ export const Icons = {
       <path d="M16 17l5-5-5-5M21 12H9" />
     </Svg>
   ),
+  folder: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </Svg>
+  ),
+  folderPlus: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <path d="M12 10.5v5M9.5 13h5" />
+    </Svg>
+  ),
+  upload: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M12 16V4M7 9l5-5 5 5" />
+      <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+    </Svg>
+  ),
+  trash: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M4 7h16M10 11v6M14 11v6" />
+      <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M9 7V4h6v3" />
+    </Svg>
+  ),
+  /** Visible to subs / trades. */
+  hammer: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M14 6l4 4M12.5 7.5 5 15a1.4 1.4 0 0 0 2 2l7.5-7.5" />
+      <path d="M13 4.5 15.5 2 22 8.5 19.5 11z" />
+    </Svg>
+  ),
+  /** Visible to the homeowner / client. */
+  house: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M3 11 12 4l9 7" />
+      <path d="M5 10v10h14V10M10 20v-5h4v5" />
+    </Svg>
+  ),
+  grid: (p: IconProps) => (
+    <Svg {...p}>
+      <rect x="4" y="4" width="7" height="7" rx="1" />
+      <rect x="13" y="4" width="7" height="7" rx="1" />
+      <rect x="4" y="13" width="7" height="7" rx="1" />
+      <rect x="13" y="13" width="7" height="7" rx="1" />
+    </Svg>
+  ),
+  list: (p: IconProps) => (
+    <Svg {...p}>
+      <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />
+    </Svg>
+  ),
 };
 
 export type IconName = keyof typeof Icons;

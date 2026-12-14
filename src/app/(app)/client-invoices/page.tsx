@@ -20,6 +20,7 @@ import {
   ErrorNote,
   Field,
   Loading,
+  Menu,
   Modal,
   PageHeader,
   StatTile,
@@ -28,18 +29,25 @@ import {
   day,
   money,
 } from "@/components/ui";
+import { ClientInvoiceSheet } from "@/components/pkg/pkg_finance/ClientInvoiceSheet";
+import { CreditMemosTab, DepositsTab, JobStripBar, PaymentsTab, ProgressInvoiceModal } from "@/components/pkg/pkg_finance/Receivables";
+import { ExportButton } from "@/components/shared/ExportButton";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
-import type { Job, OwnerInvoice, OwnerInvoiceStatus } from "@/types/api";
+import { fin } from "@/lib/pkg/pkg_finance";
+import type { Job, OwnerInvoiceStatus } from "@/types/api";
+import type { ClientInvoiceRow } from "@/types/pkg/pkg_finance";
 
 type Filter = "all" | OwnerInvoiceStatus;
-const FILTERS: readonly Filter[] = ["all", "draft", "sent", "partial", "paid", "void"] as const;
+const FILTERS: readonly Filter[] = ["all", "draft", "sent", "viewed", "partial", "paid", "void"] as const;
 
 function statusTone(s: OwnerInvoiceStatus): Tone {
   return s === "paid" ? "ok" : s === "void" ? "neutral" : s === "partial" ? "warn" : s === "draft" ? "neutral" : "brand";
 }
 function jobLabel(j: Job): string {
-  return j.elevation ? `${j.job_number} · ${j.elevation}` : j.job_number;
+  // A custom job's name, else the plot home's elevation label.
+  const name = j.name || j.elevation;
+  return name ? `${j.job_number} · ${name}` : j.job_number;
 }
 
 export default function ClientInvoicesPage() {
@@ -55,11 +63,15 @@ export default function ClientInvoicesPage() {
 
   const jobParam = jobId || undefined;
   const summary = useAsync(() => api.ownerInvoiceSummary(jobParam), [jobId]);
-  const rows = useAsync(
-    () => api.listOwnerInvoices({ job_id: jobParam, invoice_status: filter === "all" ? undefined : filter, size: 100 }),
-    [jobId, filter],
-  );
-  const reload = () => { summary.reload(); rows.reload(); };
+  // pkg_finance list (INV-08 columns + header strip)
+  const rows = useAsync(() => fin.clientInvoices({ job_id: jobParam }), [jobId]);
+  const [section, setSection] = useState<"invoices" | "payments" | "credit-memos" | "deposits">("invoices");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [tick, setTick] = useState(0);
+  const reload = () => { summary.reload(); rows.reload(); setTick((t) => t + 1); };
+  const allRows = rows.data?.rows ?? [];
+  const shown = filter === "all" ? allRows : allRows.filter((r) => r.status === filter);
 
   // create modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -92,36 +104,11 @@ export default function ClientInvoicesPage() {
     finally { setBusy(false); }
   }
 
-  // payment modal
-  const [payFor, setPayFor] = useState<OwnerInvoice | null>(null);
-  const [pay, setPay] = useState({ amount: "", method: "check", reference: "" });
-
-  // line-item builder
-  const [lining, setLining] = useState<OwnerInvoice | null>(null);
-  const lineDetail = useAsync(() => (lining ? api.getOwnerInvoice(lining.id) : Promise.resolve(null)), [lining?.id]);
-  const [line, setLine] = useState({ description: "", unit: "", quantity: "1", unit_cost: "", markup_percent: "" });
-
-  async function addLine() {
-    if (!lining || !line.description.trim()) { toast.error("A description is required."); return; }
-    try {
-      await api.addInvoiceLine(lining.id, {
-        description: line.description.trim(), unit: line.unit || null,
-        quantity: Number(line.quantity) || 1, unit_cost: Number(line.unit_cost) || 0, markup_percent: Number(line.markup_percent) || 0,
-      });
-      setLine({ description: "", unit: "", quantity: "1", unit_cost: "", markup_percent: "" });
-      lineDetail.reload(); reload();
-    } catch (e) { toast.error("Could not add line", e instanceof Error ? e.message : undefined); }
-  }
-  async function removeLine(lineId: string) {
-    try { await api.deleteInvoiceLine(lineId); lineDetail.reload(); reload(); }
-    catch (e) { toast.error("Could not remove line", e instanceof Error ? e.message : undefined); }
-  }
-
   async function createInvoice() {
     if (!jobId || !form.title.trim()) { toast.error("A title is required."); return; }
     setBusy(true);
     try {
-      await api.createOwnerInvoice({
+      const created = await api.createOwnerInvoice({
         job_id: jobId,
         title: form.title.trim(),
         kind: form.kind,
@@ -134,34 +121,22 @@ export default function ClientInvoicesPage() {
       setCreateOpen(false);
       setForm({ title: "", kind: "progress", subtotal: "", tax_amount: "", retainage_amount: "", due_date: "" });
       reload();
+      setOpenId(created.id);
     } catch (err) { toast.error("Could not create", err instanceof Error ? err.message : undefined); }
     finally { setBusy(false); }
   }
 
-  async function send(inv: OwnerInvoice) {
+  async function send(inv: ClientInvoiceRow) {
     try { await api.sendOwnerInvoice(inv.id); toast.success("Invoice sent"); reload(); }
     catch (err) { toast.error("Could not send", err instanceof Error ? err.message : undefined); }
   }
-  function voidInv(inv: OwnerInvoice) {
+  function voidInv(inv: ClientInvoiceRow) {
     confirm({ title: "Void invoice?", body: `${inv.invoice_number} will be marked void.`, confirmLabel: "Void", tone: "danger",
       onConfirm: async () => { try { await api.voidOwnerInvoice(inv.id); toast.success("Voided"); reload(); } catch (e) { toast.error("Could not void", e instanceof Error ? e.message : undefined); } } });
   }
-  function remove(inv: OwnerInvoice) {
+  function remove(inv: ClientInvoiceRow) {
     confirm({ title: "Delete invoice?", body: `${inv.invoice_number} will be permanently removed.`, confirmLabel: "Delete", tone: "danger",
       onConfirm: async () => { try { await api.deleteOwnerInvoice(inv.id); toast.success("Deleted"); reload(); } catch (e) { toast.error("Could not delete", e instanceof Error ? e.message : undefined); } } });
-  }
-  async function submitPayment() {
-    if (!payFor) return;
-    const amt = Number(pay.amount);
-    if (!amt || amt <= 0) { toast.error("Enter a payment amount."); return; }
-    setBusy(true);
-    try {
-      await api.recordOwnerPayment(payFor.id, { amount: amt, method: pay.method, reference: pay.reference || null });
-      toast.success("Payment recorded");
-      setPayFor(null); setPay({ amount: "", method: "check", reference: "" });
-      reload();
-    } catch (err) { toast.error("Could not record payment", err instanceof Error ? err.message : undefined); }
-    finally { setBusy(false); }
   }
 
   const s = summary.data;
@@ -176,8 +151,17 @@ export default function ClientInvoicesPage() {
             <select className="input w-auto max-w-[16rem]" value={jobId} onChange={(e) => setJobId(e.target.value)} aria-label="Home">
               {(jobs.data ?? []).map((j) => <option key={j.id} value={j.id}>{jobLabel(j)}</option>)}
             </select>
-            <button className="btn btn-ghost" disabled={!jobId} onClick={() => setSchedOpen(true)}>Generate schedule</button>
-            <button className="btn btn-primary" disabled={!jobId} onClick={() => setCreateOpen(true)}>New invoice</button>
+            <ExportButton filename="client-invoices" rows={shown} columns={[
+              { key: "invoice_number", label: "Invoice ID" }, { key: "title", label: "Title" }, { key: "status", label: "Status" },
+              { key: "total_price", label: "Total price" }, { key: "total_tax", label: "Total tax" }, { key: "retainage", label: "Retainage" },
+              { key: "amount_paid", label: "Amount paid" }, { key: "balance_due", label: "Balance due" },
+              { key: "viewed_by_owner_on", label: "Viewed by owner on" }, { key: "due_date", label: "Due" }, { key: "date_paid", label: "Date paid" },
+            ]} />
+            <Menu label="New" disabled={!jobId} items={[
+              { label: "Invoice", run: () => setCreateOpen(true) },
+              { label: "Progress invoice", run: () => setProgressOpen(true) },
+              { label: "Generate payment schedule", run: () => setSchedOpen(true) },
+            ]} />
           </div>
         }
       />
@@ -193,40 +177,55 @@ export default function ClientInvoicesPage() {
         </div>
       )}
 
-      <Tabs tabs={FILTERS} active={filter} onChange={setFilter} />
+      {rows.data?.strip && <JobStripBar s={rows.data.strip} />}
 
+      <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Receivables">
+        {([["invoices", "Invoices"], ["payments", "Payments"], ["credit-memos", "Credit memos"], ["deposits", "Deposits"]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={section === k} className="btn btn-ghost btn-sm" onClick={() => setSection(k)}
+            style={section === k ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 } : {}}>{label}</button>
+        ))}
+      </div>
+
+      {section === "payments" && <PaymentsTab key={tick} jobId={jobId} />}
+      {section === "credit-memos" && <CreditMemosTab jobId={jobId} invoices={allRows} onChanged={reload} />}
+      {section === "deposits" && <DepositsTab jobId={jobId} invoices={allRows} onChanged={reload} />}
+
+      {section === "invoices" && <>
+      <Tabs tabs={FILTERS} active={filter} onChange={setFilter} />
       <Card padded={false}>
         {rows.loading ? <Loading /> : rows.error ? <div className="p-5"><ErrorNote message={rows.error} /></div> : (
           <DataTable
             columns={[
-              { key: "num", label: "Invoice" }, { key: "title", label: "Title" }, { key: "kind", label: "Kind" },
-              { key: "st", label: "Status" }, { key: "total", label: "Total", align: "right" },
-              { key: "paid", label: "Paid", align: "right" }, { key: "bal", label: "Balance", align: "right" },
-              { key: "due", label: "Due" }, { key: "act", label: "" },
+              { key: "num", label: "Invoice" }, { key: "st", label: "Status" }, { key: "total", label: "Total price", align: "right" },
+              { key: "tax", label: "Total tax", align: "right" }, { key: "ret", label: "Retainage", align: "right" },
+              { key: "paid", label: "Amount paid", align: "right" }, { key: "bal", label: "Balance due", align: "right" },
+              { key: "viewed", label: "Viewed by owner on" }, { key: "due", label: "Due" }, { key: "dp", label: "Date paid" },
+              { key: "files", label: "Files", align: "right" }, { key: "comments", label: "Comments", align: "right" }, { key: "act", label: "" },
             ]}
-            empty="No client invoices for this home yet."
+            empty="No client invoices for this job yet."
           >
-            {(rows.data?.items ?? []).map((inv) => (
-              <tr key={inv.id}>
-                <td className="font-medium">{inv.invoice_number}</td>
-                <td>{inv.title}</td>
-                <td className="text-sm">{inv.kind}</td>
-                <td><Badge tone={statusTone(inv.status)}>{inv.status}</Badge></td>
+            {shown.map((inv) => (
+              <tr key={inv.id} style={inv.is_overdue ? { background: "var(--danger-soft)" } : undefined}>
+                <td><button className="font-medium hover:underline" onClick={() => setOpenId(inv.id)}>{inv.invoice_number}</button><div className="text-xs" style={{ color: "var(--fg-subtle)" }}>{inv.title} · {inv.kind}</div></td>
+                <td><Badge tone={statusTone(inv.status as OwnerInvoiceStatus)}>{inv.status}</Badge></td>
                 <td className="num tnum">{money(inv.total_price)}</td>
+                <td className="num tnum">{money(inv.total_tax)}</td>
+                <td className="num tnum">{money(inv.retainage)}</td>
                 <td className="num tnum">{money(inv.amount_paid)}</td>
                 <td className="num tnum">{money(inv.balance_due)}</td>
+                <td className="text-sm">{inv.viewed_by_owner_on ? day(inv.viewed_by_owner_on) : "—"}</td>
                 <td className="text-sm" style={{ color: "var(--fg-muted)" }}>{inv.due_date ? day(inv.due_date) : "—"}</td>
+                <td className="text-sm">{inv.date_paid ? day(inv.date_paid) : "—"}</td>
+                <td className="num tnum">{inv.files}</td>
+                <td className="num tnum">{inv.comments}</td>
                 <td className="num">
                   <div className="flex justify-end gap-1.5">
-                    <button className="btn btn-sm btn-ghost" onClick={() => setLining(inv)}>Lines{inv.lines.length ? ` (${inv.lines.length})` : ""}</button>
+                    <button className="btn btn-sm btn-ghost" onClick={() => setOpenId(inv.id)}>Open</button>
                     {inv.status === "draft" && <button className="btn btn-sm btn-primary" onClick={() => send(inv)}>Send</button>}
-                    {inv.status !== "draft" && inv.status !== "void" && inv.status !== "paid" && (
-                      <button className="btn btn-sm btn-primary" onClick={() => setPayFor(inv)}>Record payment</button>
-                    )}
                     {inv.status !== "void" && inv.status !== "paid" && inv.status !== "draft" && (
                       <button className="btn btn-sm btn-ghost" onClick={() => voidInv(inv)}>Void</button>
                     )}
-                    {Number(inv.amount_paid) === 0 && (
+                    {inv.amount_paid === 0 && (
                       <button className="btn btn-sm btn-ghost" onClick={() => remove(inv)}>Delete</button>
                     )}
                   </div>
@@ -236,6 +235,7 @@ export default function ClientInvoicesPage() {
           </DataTable>
         )}
       </Card>
+      </>}
 
       {/* payment-schedule generator */}
       <Modal open={schedOpen} title="Generate payment schedule" onClose={() => setSchedOpen(false)}>
@@ -301,75 +301,8 @@ export default function ClientInvoicesPage() {
         </div>
       </Modal>
 
-      {/* payment modal */}
-      <Modal open={payFor !== null} title={`Record payment — ${payFor?.invoice_number ?? ""}`} onClose={() => setPayFor(null)}>
-        {payFor && (
-          <p className="mb-4 text-sm" style={{ color: "var(--fg-muted)" }}>
-            Balance due: <strong>{money(payFor.balance_due)}</strong>
-          </p>
-        )}
-        <div className="space-y-3">
-          <Field label="Amount"><input className="input" type="number" value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></Field>
-          <Field label="Method">
-            <select className="input" value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>
-              <option value="check">Check</option><option value="card">Card</option><option value="ach">ACH</option><option value="cash">Cash</option><option value="other">Other</option>
-            </select>
-          </Field>
-          <Field label="Reference" hint="Optional — check number, confirmation, etc."><input className="input" value={pay.reference} onChange={(e) => setPay({ ...pay, reference: e.target.value })} /></Field>
-        </div>
-        <div className="mt-6 flex justify-end gap-2">
-          <button className="btn btn-ghost" onClick={() => setPayFor(null)}>Cancel</button>
-          <button className="btn btn-primary" disabled={busy} onClick={submitPayment}>{busy ? "Saving…" : "Record payment"}</button>
-        </div>
-      </Modal>
-
-      {/* line-item builder */}
-      <Modal open={lining !== null} title={`Line items — ${lining?.invoice_number ?? ""}`} onClose={() => setLining(null)}>
-        {lineDetail.loading ? <Loading variant="text" /> : lineDetail.data && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-sm" style={{ color: "var(--fg-muted)" }}>
-                {lineDetail.data.lines.length} line{lineDetail.data.lines.length === 1 ? "" : "s"}
-                {lineDetail.data.lines.length === 0 && " — the flat subtotal is used"}
-              </span>
-              <span className="text-lg font-semibold">Subtotal {money(lineDetail.data.effective_subtotal)}</span>
-            </div>
-            <div className="max-h-[40vh] overflow-auto">
-              <DataTable
-                columns={[
-                  { key: "d", label: "Item" }, { key: "q", label: "Qty", align: "right" },
-                  { key: "uc", label: "Unit cost", align: "right" }, { key: "mu", label: "Markup", align: "right" },
-                  { key: "ep", label: "Client price", align: "right" }, { key: "x", label: "" },
-                ]}
-                empty="No line items yet. Add one below, or set a flat subtotal on the invoice."
-              >
-                {lineDetail.data.lines.map((ln) => (
-                  <tr key={ln.id}>
-                    <td>{ln.description}{ln.unit ? <span className="ml-1 text-xs" style={{ color: "var(--fg-subtle)" }}>/ {ln.unit}</span> : null}</td>
-                    <td className="num tnum">{Number(ln.quantity)}</td>
-                    <td className="num tnum">{money(ln.unit_cost)}</td>
-                    <td className="num tnum">{Number(ln.markup_percent)}%</td>
-                    <td className="num tnum">{money(ln.extended_price)}</td>
-                    <td className="num">{lining?.status !== "paid" && lining?.status !== "void" && <button className="btn btn-sm btn-ghost" onClick={() => removeLine(ln.id)}>×</button>}</td>
-                  </tr>
-                ))}
-              </DataTable>
-            </div>
-            {lining?.status !== "paid" && lining?.status !== "void" && (
-              <div className="rounded-lg p-3" style={{ background: "var(--neutral-soft)" }}>
-                <div className="grid gap-2 sm:grid-cols-6">
-                  <input className="input sm:col-span-2" placeholder="Description" value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} />
-                  <input className="input" placeholder="Unit" value={line.unit} onChange={(e) => setLine({ ...line, unit: e.target.value })} />
-                  <input className="input" type="number" placeholder="Qty" value={line.quantity} onChange={(e) => setLine({ ...line, quantity: e.target.value })} />
-                  <input className="input" type="number" placeholder="Unit cost" value={line.unit_cost} onChange={(e) => setLine({ ...line, unit_cost: e.target.value })} />
-                  <input className="input" type="number" placeholder="Markup %" value={line.markup_percent} onChange={(e) => setLine({ ...line, markup_percent: e.target.value })} />
-                </div>
-                <div className="mt-3 flex justify-end"><button className="btn btn-sm btn-primary" onClick={addLine}>Add line</button></div>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
+      {openId && <ClientInvoiceSheet id={openId} onClose={() => { setOpenId(null); reload(); }} onChanged={reload} />}
+      <ProgressInvoiceModal jobId={jobId} open={progressOpen} onClose={() => setProgressOpen(false)} onCreated={(id) => { reload(); setOpenId(id); }} />
 
       {dialog}
     </div>

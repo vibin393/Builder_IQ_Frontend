@@ -16,6 +16,7 @@ import {
   day,
   titleCase,
 } from "@/components/ui";
+import { Attachments } from "@/components/files/Attachments";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
 import type { BallInCourt, RFI, RFICategory, RFIPriority } from "@/types/api";
@@ -74,6 +75,7 @@ export default function RFIDetailPage() {
           categoryLabel(r.category),
           r.location,
           r.spec_reference ? `ref ${r.spec_reference}` : null,
+          sourceLabel(r),
         ]
           .filter(Boolean)
           .join(" · ")}
@@ -92,15 +94,25 @@ export default function RFIDetailPage() {
         <div className="space-y-6 lg:col-span-2">
           <Question r={r} vendors={vendors.data ?? []} codes={codes.data ?? []} onChange={reload} />
           <Thread r={r} onChange={reload} />
-          <Activity r={r} />
         </div>
         <div className="space-y-6">
           <Actions r={r} codes={codes.data ?? []} onChange={reload} />
           <BallCard r={r} onChange={reload} />
+          <Card title="Attachments">
+            <Attachments entityType="rfi" entityId={r.id} jobId={r.job_id} title="Files" readOnly={["closed", "void"].includes(r.status)} />
+          </Card>
+          <Activity r={r} />
         </div>
       </div>
     </>
   );
+}
+
+/** MSG-04: where the RFI was raised from (PO / bid package / change order). */
+function sourceLabel(r: RFI): string | null {
+  const src = (r as RFI & { source_type?: string | null }).source_type;
+  if (!src) return null;
+  return `raised from ${src.replace(/_/g, " ")}`;
 }
 
 /* ------------------------------------------------------------------ details */
@@ -810,6 +822,8 @@ function BallCard({ r, onChange }: { r: RFI; onChange: () => void }) {
                 key={c}
                 className="btn btn-ghost btn-sm border"
                 style={{
+                  flex: "1 1 30%",
+                  justifyContent: "center",
                   borderColor: c === r.ball_in_court ? "var(--brand)" : "var(--border)",
                   color: c === r.ball_in_court ? "var(--brand-fg)" : undefined,
                   background: c === r.ball_in_court ? "var(--brand-soft)" : undefined,

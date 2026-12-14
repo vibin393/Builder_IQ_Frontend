@@ -1,8 +1,11 @@
 /**
- * Typed client for the Corman CMS API.
+ * Typed client for the BuilderIQ API.
  *
- * Tokens live in localStorage for now. Before production this should move to
- * httpOnly cookies - localStorage is readable by any injected script.
+ * The long-lived REFRESH token is held in an httpOnly cookie set by the backend
+ * at login, so no injected script can read it. Only the short-lived ACCESS token
+ * is kept in localStorage (it is sent as a Bearer header and rotated on expiry
+ * via the cookie). The refresh call carries no token in JS — it relies on the
+ * cookie being sent automatically to the same-origin /auth/refresh endpoint.
  */
 
 import type {
@@ -44,6 +47,9 @@ import type {
   DesignAppointment,
   DocumentRecord,
   DocumentSummary,
+  MediaFolder,
+  MediaFolderDetail,
+  MediaKind,
   DrawingSet,
   DrawingsSummary,
   DuplicateMatch,
@@ -192,6 +198,26 @@ import type {
 } from "@/types/api";
 
 /** Which lead queue to read, and how to narrow it. */
+/** POST /jobs: a home on a plot, or a custom job with its own address. */
+export type JobCreateBody = {
+  community_id?: string;
+  lot_id?: string;
+  plan_id?: string;
+  name?: string;
+  job_type_id?: string;
+  street?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  latitude?: string;
+  longitude?: string;
+  elevation?: string;
+  superintendent_id?: string;
+  start_date?: string;
+  projected_completion?: string;
+  notes?: string;
+};
+
 /** Which home queue to read, and how to narrow it. */
 export type JobQuery = {
   view?: "all" | "live" | "building" | "late";
@@ -199,6 +225,7 @@ export type JobQuery = {
   community_id?: string;
   plan_id?: string;
   superintendent_id?: string;
+  job_type_id?: string;
   search?: string;
   page?: number;
   size?: number;
@@ -230,8 +257,8 @@ export type LeadInput = Partial<Omit<Lead, "id" | "full_name" | "is_open" | "fol
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8400";
 const API_PREFIX = "/api/v1";
 
-const ACCESS_KEY = "corman_access_token";
-const REFRESH_KEY = "corman_refresh_token";
+const ACCESS_KEY = "builderiq_access_token";
+const REFRESH_KEY = "builderiq_refresh_token";
 
 export class ApiError extends Error {
   constructor(
@@ -255,7 +282,9 @@ export const tokenStore = {
   set(tokens: TokenPair) {
     try {
       window.localStorage.setItem(ACCESS_KEY, tokens.access_token);
-      window.localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+      // The refresh token deliberately does NOT go in localStorage — it lives in
+      // an httpOnly cookie. Purge any legacy copy a prior build may have left.
+      window.localStorage.removeItem(REFRESH_KEY);
     } catch {
       /* private mode or blocked storage */
     }
@@ -279,18 +308,15 @@ let refreshInFlight: Promise<boolean> | null = null;
 function refreshTokens(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
-    let rt: string | null = null;
     try {
-      rt = typeof window !== "undefined" ? window.localStorage.getItem(REFRESH_KEY) : null;
-    } catch {
-      rt = null;
-    }
-    if (!rt) return false;
-    try {
+      // No token in the body: the refresh token rides the httpOnly cookie, which
+      // the browser sends automatically to this same-origin endpoint. `include`
+      // keeps it working even if the API origin is configured cross-origin.
       const res = await fetch(`${API_URL}${API_PREFIX}/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: rt }),
+        credentials: "include",
+        body: "{}",
       });
       if (!res.ok) return false;
       tokenStore.set((await res.json()) as TokenPair);
@@ -305,8 +331,22 @@ function refreshTokens(): Promise<boolean> {
   return refreshInFlight;
 }
 
-/** Session is over: drop tokens and send the user to the sign-in page once. */
+/** Best-effort: ask the server to clear the refresh cookie. Fire-and-forget. */
+export function serverLogout(): void {
+  try {
+    void fetch(`${API_URL}${API_PREFIX}/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* navigating away; nothing to do */
+  }
+}
+
+/** Session is over: drop tokens, clear the cookie, send the user to sign-in once. */
 function forceLogout() {
+  serverLogout();
   tokenStore.clear();
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
     window.location.assign("/login?expired=1");
@@ -387,6 +427,96 @@ async function downloadFile(path: string): Promise<string> {
   return filename;
 }
 
+/**
+ * Fetch a file with the session's token and open it in a new tab (for viewing a
+ * PDF/image inline). Documents are served only behind auth, so a plain <a href> or
+ * window.open to the API would be sent without the bearer token and come back 401.
+ */
+async function openFileInTab(path: string): Promise<void> {
+  const headers = new Headers();
+  const token = tokenStore.access;
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${API_URL}${API_PREFIX}${path}`, { headers });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const payload = await res.json();
+      if (typeof payload.detail === "string") detail = payload.detail;
+    } catch {
+      /* no JSON body */
+    }
+    throw new ApiError(detail, res.status);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  window.open(url, "_blank", "noopener");
+  // Revoke after the new tab has had time to load the blob.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * Fetch a protected file (photo, thumbnail, video) and return an object URL for it.
+ * Media is never public, so an <img src> pointing at the API would 401; this sends
+ * the bearer token, refreshes it once on expiry, and hands back a blob: URL the
+ * caller must revoke when done.
+ */
+async function authedObjectUrl(path: string, isRetry = false): Promise<string> {
+  const headers = new Headers();
+  const token = tokenStore.access;
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${API_URL}${API_PREFIX}${path}`, { headers });
+  if (res.status === 401 && !isRetry && (await refreshTokens())) {
+    return authedObjectUrl(path, true);
+  }
+  if (!res.ok) throw new ApiError(res.statusText || "Could not load file", res.status);
+  return URL.createObjectURL(await res.blob());
+}
+
+/**
+ * Multipart upload with real progress (fetch cannot report upload progress, XHR can).
+ * Retries once after refreshing an expired access token.
+ */
+function uploadWithProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress?: (fraction: number) => void,
+  isRetry = false,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_URL}${API_PREFIX}${path}`);
+    const token = tokenStore.access;
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+    };
+    xhr.onerror = () => reject(new ApiError("Upload failed — check your connection.", 0));
+    xhr.onload = async () => {
+      if (xhr.status === 401 && !isRetry && (await refreshTokens())) {
+        uploadWithProgress<T>(path, form, onProgress, true).then(resolve, reject);
+        return;
+      }
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(body as T);
+        return;
+      }
+      const detail = (body as { detail?: unknown } | null)?.detail;
+      reject(
+        new ApiError(
+          typeof detail === "string" ? detail : xhr.statusText || "Upload failed",
+          xhr.status,
+        ),
+      );
+    };
+    xhr.send(form);
+  });
+}
+
 const get = <T,>(path: string) => request<T>(path);
 const post = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
@@ -403,6 +533,28 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
   const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "");
   return entries.length ? `?${new URLSearchParams(entries.map(([k, v]) => [k, String(v)]))}` : "";
 }
+
+/**
+ * The transport layer, shared so feature modules (src/lib/pkg/*.ts) can build their own
+ * typed clients without editing this file. Everything goes through the same auth,
+ * token refresh and error handling as `api` below.
+ */
+export const http = {
+  get,
+  post,
+  patch,
+  put,
+  del,
+  qs,
+  /** multipart POST with progress */
+  upload: uploadWithProgress,
+  /** blob: URL for a protected file — caller revokes */
+  objectUrl: authedObjectUrl,
+  /** fetch a protected file and save it */
+  download: downloadFile,
+  /** fetch a protected file and open it in a new tab */
+  openInTab: openFileInTab,
+};
 
 export const api = {
   /* ---------------------------------------------------------------- auth */
@@ -652,13 +804,9 @@ export const api = {
   /** Frees the plot so a new home can be started on it. */
   cancelJob: (id: string, body: { reason: CancellationReason; note?: string }) =>
     post<Job>(`/jobs/${id}/cancel`, body),
-  createJob: (body: {
-    community_id: string;
-    lot_id: string;
-    plan_id: string;
-    start_date?: string;
-    projected_completion?: string;
-  }) => post<Job>("/jobs", body),
+  /** Either a home on a plot (community + lot + plan) or a custom job (name +
+   *  address + job type, no community/lot/plan). */
+  createJob: (body: JobCreateBody) => post<Job>("/jobs", body),
   updateJob: (id: string, body: Partial<Job>) => patch<Job>(`/jobs/${id}`, body),
 
   getContract: (jobId: string) => get<Contract>(`/jobs/${jobId}/contract`),
@@ -675,6 +823,13 @@ export const api = {
 
   getBudget: (jobId: string) => get<Budget>(`/jobs/${jobId}/budget`),
   generateBudget: (jobId: string) => post<Budget>(`/jobs/${jobId}/budget`),
+  /** Build a draft budget by hand (custom jobs have no plan to generate from). */
+  addBudgetLine: (
+    jobId: string,
+    body: { cost_code_id: string; amount: string; description?: string; vendor_id?: string },
+  ) => post<Budget>(`/jobs/${jobId}/budget/lines`, body),
+  removeBudgetLine: (jobId: string, lineId: string) =>
+    del<Budget>(`/jobs/${jobId}/budget/lines/${lineId}`),
 
   listSelections: (jobId: string) => get<Selection[]>(`/jobs/${jobId}/selections`),
   addSelection: (jobId: string, body: { option_id: string; quantity?: number }) =>
@@ -1218,7 +1373,7 @@ export const api = {
   reorderTemplate: (id: string, task_ids: string[]) =>
     post<ScheduleTemplate>(`/schedule-templates/${id}/reorder`, { task_ids }),
 
-  generateSchedule: (jobId: string, body: { template_id: string; start?: string }) =>
+  generateSchedule: (jobId: string, body: { template_id: string; start_date?: string }) =>
     post<JobTask[]>(`/jobs/${jobId}/schedule`, body),
   jobSchedule: (jobId: string) => get<JobTask[]>(`/jobs/${jobId}/schedule`),
 
@@ -1553,6 +1708,8 @@ export const api = {
   /** The register board: totals, critical, expiring/expired, by category. */
   documentsSummary: (jobId?: string) =>
     get<DocumentSummary>(`/documents/summary${qs({ job_id: jobId })}`),
+  /** Open a document's bytes in a new tab, authenticated (served only behind auth). */
+  openDocument: (id: string) => openFileInTab(`/documents/${id}/download`),
   createDocument: (body: {
     name: string;
     category: string;
@@ -1592,6 +1749,54 @@ export const api = {
   ) => post<DocumentRecord>(`/documents/${id}/supersede`, body),
   archiveDocument: (id: string) => post<DocumentRecord>(`/documents/${id}/archive`),
   restoreDocument: (id: string) => post<DocumentRecord>(`/documents/${id}/restore`),
+
+  /* ------------------------------------------------- photos & videos */
+  /** Folders at one level: a home (or company-wide when job_id is empty), root or a parent. */
+  mediaFolders: (params: { kind: MediaKind; job_id?: string; parent_id?: string }) =>
+    get<MediaFolder[]>(`/media/folders${qs(params)}`),
+  /** Every folder for a home, flat — for the "move to…" picker. */
+  mediaFolderTree: (params: { kind: MediaKind; job_id?: string }) =>
+    get<MediaFolder[]>(`/media/folders/tree${qs(params)}`),
+  mediaFolder: (id: string) => get<MediaFolderDetail>(`/media/folders/${id}`),
+  createMediaFolder: (body: {
+    name: string;
+    kind: MediaKind;
+    job_id?: string | null;
+    parent_id?: string | null;
+    visible_to_subs?: boolean;
+    visible_to_owner?: boolean;
+  }) => post<MediaFolder>("/media/folders", body),
+  updateMediaFolder: (
+    id: string,
+    body: { name?: string; visible_to_subs?: boolean; visible_to_owner?: boolean },
+  ) => patch<MediaFolder>(`/media/folders/${id}`, body),
+  /** Deletes the folder and its sub-folders; their files go to the trash. */
+  deleteMediaFolder: (id: string) =>
+    del<{ deleted_folders: number; trashed_files: number }>(`/media/folders/${id}`),
+  listMedia: (params: { kind: MediaKind; job_id?: string; folder_id?: string; trash?: boolean; search?: string }) =>
+    get<DocumentRecord[]>(`/media${qs({ ...params, trash: params.trash || undefined })}`),
+  uploadMedia: (
+    files: File[],
+    opts: { kind: MediaKind; job_id?: string | null; folder_id?: string | null },
+    onProgress?: (fraction: number) => void,
+  ) => {
+    const form = new FormData();
+    form.append("kind", opts.kind);
+    if (opts.job_id) form.append("job_id", opts.job_id);
+    if (opts.folder_id) form.append("folder_id", opts.folder_id);
+    for (const f of files) form.append("files", f, f.name);
+    return uploadWithProgress<DocumentRecord[]>("/media/upload", form, onProgress);
+  },
+  renameMedia: (id: string, name: string) => patch<DocumentRecord>(`/media/${id}`, { name }),
+  moveMedia: (ids: string[], folder_id: string | null) =>
+    post<{ moved: number }>("/media/move", { ids, folder_id }),
+  trashMedia: (ids: string[]) => post<{ trashed: number }>("/media/trash", { ids }),
+  restoreMedia: (ids: string[]) => post<{ restored: number }>("/media/restore", { ids }),
+  /** Permanent: only files already in the trash. */
+  purgeMedia: (ids: string[]) => post<{ deleted: number }>("/media/purge", { ids }),
+  /** blob: URL for a file's thumbnail or full file. Caller revokes it. */
+  mediaObjectUrl: (id: string, variant: "thumb" | "file" = "thumb") =>
+    authedObjectUrl(`/media/${id}/${variant}`),
 
   /* ----------------------------------------------------------- reporting */
   dashboard: (communityId?: string) =>

@@ -19,6 +19,9 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { QuestionLibrary, SurveyGrouped, SurveyTemplates } from "@/components/pkg/pkg_platform/SurveyBuilder";
+import { ExportButton } from "@/components/shared/ExportButton";
+import { platformApi } from "@/lib/pkg/pkg_platform";
 import type { NpsBand, Survey, SurveyStatus } from "@/types/api";
 
 const DEPTS = ["sales", "construction", "quality", "warranty", "communication", "value"] as const;
@@ -40,6 +43,9 @@ function Stars({ n }: { n: number | null }) {
 }
 
 type TabName = "All surveys" | "Detractors";
+const SECTIONS = ["individual", "grouped", "questions"] as const;
+type Section = (typeof SECTIONS)[number];
+type CustomSurvey = Survey & { questions?: { id: string; text: string; qtype: string }[] | null; title?: string | null };
 
 export default function SurveysPage() {
   const summary = useAsync(() => api.surveySummary(), []);
@@ -51,6 +57,8 @@ export default function SurveysPage() {
   const [sendOpen, setSendOpen] = useState(false);
   const [responding, setResponding] = useState<Survey | null>(null);
   const [followingUp, setFollowingUp] = useState<Survey | null>(null);
+  const [section, setSection] = useState<Section>("individual");
+  const [viewing, setViewing] = useState<CustomSurvey | null>(null);
 
   const listParams = tab === "Detractors" ? { needs_follow_up: true } : filters;
   const surveys = useAsync(
@@ -75,11 +83,24 @@ export default function SurveysPage() {
         title="Homeowner surveys"
         subtitle="Satisfaction at each lifecycle stage. NPS and the star rating are the headline; detractors are the work list."
         action={
-          <button className="btn btn-primary" onClick={() => setSendOpen(true)}>
-            Send a survey
-          </button>
+          <>
+            <ExportButton filename="surveys" rows={surveys.data ?? []} columns={[
+              { key: "job", label: "Home", value: (r: Survey) => job.get(r.job_id)?.job_number ?? "" },
+              { key: "stage", label: "Stage" }, { key: "status", label: "Status" }, { key: "sent_date", label: "Sent" },
+              { key: "responded_date", label: "Responded" }, { key: "would_recommend", label: "Recommend" }, { key: "nps_band", label: "Band" },
+              { key: "comments", label: "Comments" },
+            ]} />
+            <button className="btn btn-primary" onClick={() => setSendOpen(true)}>
+              Send a survey
+            </button>
+          </>
         }
       />
+
+      <Tabs tabs={SECTIONS} active={section} onChange={setSection} />
+      {section === "grouped" && <SurveyGrouped />}
+      {section === "questions" && <div className="space-y-6"><SurveyTemplates /><QuestionLibrary /></div>}
+      {section === "individual" && (<>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
@@ -120,15 +141,15 @@ export default function SurveysPage() {
 
       <div className="mb-6 grid gap-6 lg:grid-cols-3">
         <Card title="NPS trend">
-          {s && s.trend.length > 0 ? (
+          {s && s.trend.length >= 2 ? (
             <LineChart
               points={s.trend.map((t) => ({ label: t.label.slice(5), value: t.nps ?? 0 }))}
               suffix=""
             />
           ) : (
-            <p className="py-8 text-center text-sm" style={{ color: "var(--fg-subtle)" }}>
-              Not enough responses to plot a trend.
-            </p>
+            <div className="flex min-h-[12rem] items-center justify-center px-4 text-center text-sm" style={{ color: "var(--fg-subtle)" }}>
+              Trend appears after two survey periods.
+            </div>
           )}
         </Card>
 
@@ -209,20 +230,20 @@ export default function SurveysPage() {
 
       <Card title={tab} padded={false}>
         {tab === "All surveys" && (
-          <div className="flex flex-wrap gap-2 border-b px-4 py-3" style={{ borderColor: "var(--border)" }}>
-            <select className="input max-w-[10rem]" value={filters.stage ?? ""} onChange={(e) => setFilter("stage", e.target.value)}>
+          <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3" style={{ borderColor: "var(--border)" }}>
+            <select className="input" style={{ width: "auto", minWidth: "10rem" }} aria-label="Filter by stage" value={filters.stage ?? ""} onChange={(e) => setFilter("stage", e.target.value)}>
               <option value="">All stages</option>
               {["contract", "pre_closing", "thirty_day", "eleven_month", "warranty"].map((x) => (
                 <option key={x} value={x}>{titleCase(x)}</option>
               ))}
             </select>
-            <select className="input max-w-[9rem]" value={filters.status ?? ""} onChange={(e) => setFilter("status", e.target.value)}>
+            <select className="input" style={{ width: "auto", minWidth: "10rem" }} aria-label="Filter by status" value={filters.status ?? ""} onChange={(e) => setFilter("status", e.target.value)}>
               <option value="">All statuses</option>
               {["pending", "responded", "declined", "expired"].map((x) => (
                 <option key={x} value={x}>{titleCase(x)}</option>
               ))}
             </select>
-            <select className="input max-w-[9rem]" value={filters.band ?? ""} onChange={(e) => setFilter("band", e.target.value)}>
+            <select className="input" style={{ width: "auto", minWidth: "10rem" }} aria-label="Filter by band" value={filters.band ?? ""} onChange={(e) => setFilter("band", e.target.value)}>
               <option value="">All bands</option>
               {["promoter", "passive", "detractor"].map((x) => (
                 <option key={x} value={x}>{titleCase(x)}</option>
@@ -264,11 +285,16 @@ export default function SurveysPage() {
                 <td>{sv.nps_band && <Badge tone={bandTone(sv.nps_band)}>{titleCase(sv.nps_band)}</Badge>}</td>
                 <td className="num">
                   <div className="flex justify-end gap-1.5">
+                    {(sv as CustomSurvey).questions && (
+                      <button className="btn btn-ghost btn-sm" onClick={() => setViewing(sv as CustomSurvey)}>
+                        {sv.status === "responded" ? "Answers" : "Questions"}
+                      </button>
+                    )}
                     {sv.status === "pending" && (
                       <>
-                        <button className="btn btn-primary btn-sm" onClick={() => setResponding(sv)}>
+                        {!(sv as CustomSurvey).questions && <button className="btn btn-primary btn-sm" onClick={() => setResponding(sv)}>
                           Response
-                        </button>
+                        </button>}
                         <button className="btn btn-ghost btn-sm" onClick={() => api.remindSurvey(sv.id).then(reloadAll)}>
                           Remind
                         </button>
@@ -292,6 +318,9 @@ export default function SurveysPage() {
           </DataTable>
         )}
       </Card>
+      </>)}
+
+      <ViewAnswers survey={viewing} onClose={() => setViewing(null)} />
 
       <SendSurvey
         open={sendOpen}
@@ -336,6 +365,8 @@ function SendSurvey({
 }) {
   const [jobId, setJobId] = useState("");
   const [stage, setStage] = useState("thirty_day");
+  const [templateId, setTemplateId] = useState("");
+  const templates = useAsync(() => (open ? platformApi.surveyTemplates() : Promise.resolve([])), [open]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -344,7 +375,7 @@ function SendSurvey({
     setBusy(true);
     setError(null);
     try {
-      await api.sendSurvey({ job_id: jobId, stage });
+      await platformApi.sendSurvey({ job_id: jobId, stage, template_id: templateId || null });
       onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send the survey");
@@ -361,6 +392,14 @@ function SendSurvey({
             <option value="">Select…</option>
             {jobs.map((j) => (
               <option key={j.id} value={j.id}>{j.job_number}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Survey" hint="The client is notified and answers in their portal (My home › Surveys).">
+          <select className="input" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+            <option value="">Standard satisfaction survey</option>
+            {(templates.data ?? []).filter((t) => t.is_active).map((t) => (
+              <option key={t.id} value={t.id}>{t.name}</option>
             ))}
           </select>
         </Field>
@@ -545,6 +584,32 @@ function FollowUp({
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+function ViewAnswers({ survey, onClose }: { survey: CustomSurvey | null; onClose: () => void }) {
+  const detail = useAsync(
+    () => (survey ? platformApi.surveyDetail(survey.id) : Promise.resolve(null)),
+    [survey?.id],
+  );
+  return (
+    <Modal open={Boolean(survey)} title={survey?.title ?? "Survey"} onClose={onClose}>
+      {detail.loading ? <Loading variant="text" /> : detail.error ? <ErrorNote message={detail.error} /> : (
+        <dl className="space-y-3">
+          {(detail.data?.questions ?? []).map((q, i) => {
+            const a = detail.data?.answers[q.id];
+            return (
+              <div key={q.id}>
+                <dt className="text-sm font-medium">{i + 1}. {q.text}</dt>
+                <dd className="text-sm" style={{ color: a == null ? "var(--fg-subtle)" : undefined }}>
+                  {a == null || a === "" ? (survey?.status === "responded" ? "No answer" : "Awaiting the client") : String(a)}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
     </Modal>
   );
 }

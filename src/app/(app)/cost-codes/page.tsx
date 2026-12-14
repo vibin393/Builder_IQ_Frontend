@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/Button";
+import { ActivityLibrary } from "@/components/planbudget/ActivityLibrary";
 import { useToast } from "@/components/Toast";
-import { Badge, Card, DataTable, ErrorNote, Field, Loading, Menu, Modal, PageHeader, StatTile, money, titleCase } from "@/components/ui";
+import { Badge, Card, DataTable, ErrorNote, Field, Loading, Menu, Modal, PageHeader, StatTile, Tabs, money, titleCase } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import type { CostCode, CostType } from "@/types/api";
@@ -21,7 +22,36 @@ const TYPES: { value: CostType; label: string }[] = [
 
 const PAGE_SIZE = 25;
 
+const VIEWS = ["Cost codes", "Activity library"] as const;
+type View = (typeof VIEWS)[number];
+
+/** Cost codes + the Activity Library (Trades / Cost codes / Activities / Packages / UOM, Buildtopia #76). */
 export default function CostCodesPage() {
+  const [view, setView] = useState<View>("Cost codes");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("view") === "library") setView("Activity library");
+  }, []);
+  return (
+    <>
+      <div className="mb-2">
+        <Tabs tabs={VIEWS} active={view} onChange={setView} />
+      </div>
+      {view === "Cost codes" ? (
+        <CostCodesView />
+      ) : (
+        <>
+          <PageHeader
+            title="Activity library"
+            subtitle="Trade → cost code → activity code. Activities carry the scope of work, unit of measure, taxable flag, activity package and the schedule tasks they drive; plan activity lists and proforma budgets are built from them."
+          />
+          <ActivityLibrary />
+        </>
+      )}
+    </>
+  );
+}
+
+function CostCodesView() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [archived, setArchived] = useState(false);

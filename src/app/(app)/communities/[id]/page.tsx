@@ -3,9 +3,14 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
+import { US_STATES } from "@/lib/pkg/pkg_jobs";
 
 import { Button } from "@/components/Button";
 import { CommunityForm, PlotBar } from "@/components/CommunityForm";
+import { LotDetailDrawer } from "@/components/lotplus/LotDetailDrawer";
+import { ManageLotsTab } from "@/components/lotplus/ManageLotsTab";
+import { ProjectSettingsTab } from "@/components/lotplus/ProjectSettingsTab";
+import { ProjectTab } from "@/components/lotplus/ProjectTab";
 import { useConfirm } from "@/components/feedback";
 import { useToast } from "@/components/Toast";
 import {
@@ -28,7 +33,10 @@ import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
 import type { CommunityPhase, Lot, LotStatus } from "@/types/api";
 
-const TABS = ["Plots", "Phases", "Plans", "Details"] as const;
+const TABS = ["Lots", "Manage lots", "Phases", "Plans", "Details", "Project", "Settings"] as const;
+
+/** GLB-03: lot areas are entered in square feet and stored in m². */
+const SQFT_PER_SQM = 10.7639;
 type Tab = (typeof TABS)[number];
 
 const LOT_LABEL: Record<LotStatus, string> = {
@@ -57,7 +65,7 @@ export default function CommunityDetailPage() {
   const { id } = useParams<{ id: string }>();
   const community = useAsync(() => api.getCommunity(id), [id]);
   const phases = useAsync(() => api.listPhases(id), [id]);
-  const [tab, setTab] = useState<Tab>("Plots");
+  const [tab, setTab] = useState<Tab>("Lots");
   const [editing, setEditing] = useState(false);
   const toast = useToast();
 
@@ -84,6 +92,19 @@ export default function CommunityDetailPage() {
         action={
           <div className="flex items-center gap-2">
             {c && <StatusBadge status={c.status.replace("_", " ")} />}
+            {c && (
+              <>
+                <Link href={`/communities/${c.id}/lot-mix`} className="btn btn-ghost">
+                  Lot mix
+                </Link>
+                <Link href={`/communities/${c.id}/budget`} className="btn btn-ghost">
+                  Community budget
+                </Link>
+                <Link href={`/proformas?community_id=${c.id}`} className="btn btn-ghost">
+                  Pro forma
+                </Link>
+              </>
+            )}
             <Button variant="ghost" onClick={() => setEditing(true)} disabled={!c}>
               Edit
             </Button>
@@ -135,13 +156,16 @@ export default function CommunityDetailPage() {
         tabs={TABS}
         active={tab}
         onChange={setTab}
-        counts={{ Plots: st?.holds_expiring_soon }}
+        counts={{ Lots: st?.holds_expiring_soon }}
       />
 
-      {tab === "Plots" && <PlotsTab communityId={id} phases={phases.data ?? []} onChange={community.reload} />}
+      {tab === "Lots" && <PlotsTab communityId={id} phases={phases.data ?? []} onChange={community.reload} />}
       {tab === "Phases" && <PhasesTab communityId={id} phases={phases.data ?? []} loading={phases.loading} onChange={refresh} />}
       {tab === "Plans" && <PlansTab communityId={id} />}
       {tab === "Details" && c && <DetailsTab communityId={id} />}
+      {tab === "Manage lots" && <ManageLotsTab communityId={id} onChange={community.reload} />}
+      {tab === "Project" && <ProjectTab communityId={id} />}
+      {tab === "Settings" && <ProjectSettingsTab communityId={id} />}
 
       {editing && c && (
         <CommunityForm
@@ -180,6 +204,7 @@ function PlotsTab({
     [communityId, status, phaseId],
   );
   const [dialog, setDialog] = useState<PlotDialog | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
   const toast = useToast();
   const phase = byId(phases);
 
@@ -196,14 +221,15 @@ function PlotsTab({
   function actions(l: Lot) {
     const items: { label: string; run: () => void; tone?: "danger" }[] = [];
     if (l.status === "not_released")
-      items.push({ label: "Release for sale", run: () => act(api.releaseLot(l.id), `Plot ${l.lot_number} is on sale`) });
+      items.push({ label: "Release for sale", run: () => act(api.releaseLot(l.id), `Lot ${l.lot_number} is on sale`) });
     if (l.status === "available") {
       items.push({ label: "Hold for a buyer…", run: () => setDialog({ kind: "hold", lot: l }) });
-      items.push({ label: "Withdraw from sale", run: () => act(api.withdrawLot(l.id), `Plot ${l.lot_number} withdrawn`) });
+      items.push({ label: "Withdraw from sale", run: () => act(api.withdrawLot(l.id), `Lot ${l.lot_number} withdrawn`) });
     }
     if (l.status === "held")
-      items.push({ label: "Lift the hold", run: () => act(api.unholdLot(l.id), `Plot ${l.lot_number} back on sale`) });
+      items.push({ label: "Lift the hold", run: () => act(api.unholdLot(l.id), `Lot ${l.lot_number} back on sale`) });
     items.push({ label: "Edit plot…", run: () => setDialog({ kind: "edit", lot: l }) });
+    items.push({ label: "Lot details…", run: () => setDetailId(l.id) });
     return items;
   }
 
@@ -299,7 +325,7 @@ function PlotsTab({
         <Card padded={false}>
           <DataTable
             columns={[
-              { key: "plot", label: "Plot" },
+              { key: "plot", label: "Lot" },
               { key: "addr", label: "Address" },
               { key: "status", label: "Sales" },
               { key: "home", label: "Home" },
@@ -311,7 +337,7 @@ function PlotsTab({
             {rows.map((l) => (
               <tr key={l.id}>
                 <td>
-                  <div className="font-medium">Plot {l.lot_number}</div>
+                  <div className="font-medium">Lot {l.lot_number}</div>
                   <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
                     {l.phase_id ? phase.get(l.phase_id)?.name : "No phase"}
                     {l.plot_area_sqm ? ` · ${Number(l.plot_area_sqm)} m²` : ""}
@@ -383,7 +409,7 @@ function PlotsTab({
           communityId={communityId}
           lot={dialog.kind === "edit" ? dialog.lot : null}
           phases={phases}
-          actions={dialog.kind === "edit" ? actions(dialog.lot).filter((a) => a.label !== "Edit plot…") : []}
+          actions={dialog.kind === "edit" ? actions(dialog.lot).filter((a) => a.label !== "Edit plot…" && a.label !== "Lot details…") : []}
           onClose={() => setDialog(null)}
           onDone={() => {
             setDialog(null);
@@ -392,6 +418,7 @@ function PlotsTab({
           }}
         />
       )}
+      <LotDetailDrawer lotId={detailId} onClose={() => setDetailId(null)} onSaved={() => lots.reload()} />
       {dialog?.kind === "bulk" && (
         <BulkDialog
           communityId={communityId}
@@ -433,7 +460,7 @@ function HoldDialog({
     setError(null);
     try {
       await api.holdLot(lot.id, { until, reason: reason || undefined, lead_id: leadId || undefined });
-      toast.success(`Plot ${lot.lot_number} held until ${day(until)}`);
+      toast.success(`Lot ${lot.lot_number} held until ${day(until)}`);
       onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not hold the plot");
@@ -443,9 +470,9 @@ function HoldDialog({
   }
 
   return (
-    <Modal open title={`Hold plot ${lot.lot_number}`} onClose={onClose}>
+    <Modal open title={`Hold lot ${lot.lot_number}`} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
-        <Field label="Hold until" hint="Up to 90 days. When it passes, the plot goes back on sale by itself.">
+        <Field label="Hold until" hint="Up to 90 days. When it passes, the lot goes back on sale by itself.">
           <input className="input" type="date" value={until} min={localDay()} max={localDay(90)} onChange={(e) => setUntil(e.target.value)} required />
         </Field>
         <Field label="For which buyer" hint="Open leads interested in this community.">
@@ -494,9 +521,11 @@ function PlotDialogForm({
     lot_number: lot?.lot_number ?? "",
     address: lot?.address ?? "",
     postcode: lot?.postcode ?? "",
+    state: (lot as (Lot & { state?: string | null }) | null)?.state ?? "",
     premium: lot ? String(Number(lot.premium)) : "0",
     phase_id: lot?.phase_id ?? "",
-    plot_area_sqm: lot?.plot_area_sqm ? String(Number(lot.plot_area_sqm)) : "",
+    // Shown in square feet (US); stored in m² as before.
+    plot_area_sqft: lot?.plot_area_sqm ? String(Math.round(Number(lot.plot_area_sqm) * SQFT_PER_SQM)) : "",
     notes: lot?.notes ?? "",
     status: "available" as "available" | "not_released",
   });
@@ -514,9 +543,10 @@ function PlotDialogForm({
       lot_number: f.lot_number.trim(),
       address: f.address.trim() || null,
       postcode: f.postcode.trim() || null,
+      state: f.state || null,
       premium: f.premium || "0",
       phase_id: f.phase_id || null,
-      plot_area_sqm: f.plot_area_sqm || null,
+      plot_area_sqm: f.plot_area_sqft ? (Number(f.plot_area_sqft) / SQFT_PER_SQM).toFixed(2) : null,
       notes: f.notes.trim() || null,
     };
     try {
@@ -524,14 +554,14 @@ function PlotDialogForm({
       else await api.createLot(communityId, { ...body, status: f.status });
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save the plot");
+      setError(err instanceof Error ? err.message : "Could not save the lot");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Modal open title={lot ? `Plot ${lot.lot_number}` : "Add a plot"} onClose={onClose}>
+    <Modal open title={lot ? `Lot ${lot.lot_number}` : "Add a lot"} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
         {lot && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -563,7 +593,7 @@ function PlotDialogForm({
           </div>
         )}
         <div className="grid gap-4 sm:grid-cols-[1fr_2fr]">
-          <Field label="Plot number">
+          <Field label="Lot number">
             <input className="input" value={f.lot_number} onChange={set("lot_number")} required maxLength={32} />
           </Field>
           <Field label="Phase">
@@ -577,20 +607,30 @@ function PlotDialogForm({
             </select>
           </Field>
         </div>
-        <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+        <div className="grid gap-4 sm:grid-cols-[2fr_1fr_1fr]">
           <Field label="Address">
             <input className="input" value={f.address} onChange={set("address")} maxLength={300} />
           </Field>
-          <Field label="Postcode">
-            <input className="input" value={f.postcode} onChange={set("postcode")} maxLength={20} placeholder="BH15 1AA" />
+          <Field label="State">
+            <select className="input" name="lot_state" value={f.state} onChange={set("state")}>
+              <option value="">—</option>
+              {US_STATES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="ZIP">
+            <input className="input" value={f.postcode} onChange={set("postcode")} maxLength={20} placeholder="92078" />
           </Field>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Plot premium" hint={sold ? "Fixed — the contract priced it." : "On top of the plan's price."}>
+          <Field label="Lot premium" hint={sold ? "Fixed — the contract priced it." : "On top of the plan's price."}>
             <input className="input" inputMode="decimal" value={f.premium} onChange={set("premium")} disabled={sold} />
           </Field>
-          <Field label="Plot area (m²)">
-            <input className="input" inputMode="decimal" value={f.plot_area_sqm} onChange={set("plot_area_sqm")} />
+          <Field label="Lot area (sq ft)">
+            <input className="input" inputMode="decimal" value={f.plot_area_sqft} onChange={set("plot_area_sqft")} />
           </Field>
         </div>
         {!lot && (
@@ -699,7 +739,7 @@ function BulkDialog({
           <Field label="Premium on each">
             <input className="input" inputMode="decimal" value={f.premium} onChange={set("premium")} />
           </Field>
-          <Field label="Postcode">
+          <Field label="ZIP">
             <input className="input" value={f.postcode} onChange={set("postcode")} maxLength={20} />
           </Field>
         </div>
@@ -779,10 +819,10 @@ function PhasesTab({
             columns={[
               { key: "name", label: "Phase" },
               { key: "release", label: "Release" },
-              { key: "plots", label: "Plots" },
+              { key: "plots", label: "Lots" },
               { key: "act", label: "", align: "right" },
             ]}
-            empty="No phases. Plots can still be released one at a time."
+            empty="No phases. Lots can still be released one at a time."
           >
             {phases.map((p) => (
               <tr key={p.id}>
@@ -1077,7 +1117,7 @@ function DetailsTab({ communityId }: { communityId: string }) {
   ];
 
   return (
-    <div className="grid gap-5 lg:grid-cols-2">
+    <div className="grid items-start gap-5 lg:grid-cols-2">
       <Card title="Development">
         <dl className="space-y-3 text-sm">
           {rows.map(([k, v]) => (

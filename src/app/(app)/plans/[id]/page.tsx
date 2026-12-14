@@ -1,10 +1,12 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/Button";
 import { useConfirm } from "@/components/feedback";
+import { PlanActivitiesTab } from "@/components/planbudget/PlanActivitiesTab";
+import { ProformaTab } from "@/components/planbudget/ProformaTab";
 import { PlanForm, areaText, garageLabel, houseTypeLabel, roomsText } from "@/components/PlanForm";
 import { useToast } from "@/components/Toast";
 import {
@@ -26,7 +28,7 @@ import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
 import type { PlanCostLine, PlanElevation } from "@/types/api";
 
-const TABS = ["Standard costs", "Elevations", "Price history", "Specification"] as const;
+const TABS = ["Standard costs", "Plan activities", "Proforma budget", "Elevations", "Price history", "Specification"] as const;
 type Tab = (typeof TABS)[number];
 
 export default function PlanDetailPage() {
@@ -34,6 +36,12 @@ export default function PlanDetailPage() {
   const router = useRouter();
   const plan = useAsync(() => api.getPlan(id), [id]);
   const [tab, setTab] = useState<Tab>("Standard costs");
+  // ?tab=proforma | activities (links from Plan budgets)
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "proforma") setTab("Proforma budget");
+    else if (t === "activities") setTab("Plan activities");
+  }, []);
   const [editing, setEditing] = useState(false);
   const [copying, setCopying] = useState(false);
   const toast = useToast();
@@ -123,10 +131,12 @@ export default function PlanDetailPage() {
       <Tabs tabs={TABS} active={tab} onChange={setTab} />
 
       {tab === "Standard costs" && <CostsTab planId={id} onChange={plan.reload} />}
+      {tab === "Plan activities" && <PlanActivitiesTab planId={id} />}
+      {tab === "Proforma budget" && <ProformaTab planId={id} />}
       {tab === "Elevations" && <ElevationsTab planId={id} basePrice={p?.base_price} onChange={plan.reload} />}
       {tab === "Price history" && <HistoryTab planId={id} />}
       {tab === "Specification" && p && (
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid items-start gap-5 lg:grid-cols-2">
           <Card title="Specification">
             <dl className="space-y-3 text-sm">
               {(

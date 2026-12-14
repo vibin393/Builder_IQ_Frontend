@@ -1,27 +1,27 @@
 "use client";
 
 /**
- * The sales pipeline.
+ * The sales pipeline — BuilderTrend's Lead Opportunities, with its views.
  *
- * Four things drive the layout, each from how the page is actually used:
+ *  - **List view**: every lead with BuilderTrend's columns (age, last contacted, next
+ *    activity, proposal status, sold date, related job, files, contact vs opportunity
+ *    address, tags…), a column chooser and Export. The queues (open, unassigned,
+ *    needs chasing) stay as tabs because they are why a manager opens the page.
+ *  - **Activity view / Activity calendar**: every scheduled and logged lead activity
+ *    as a list, or on a week/day time grid.
+ *  - **Activity templates**: reusable activity sequences.
  *
- *  - **the queues come before the list.** A sales manager opens this page to find
- *    out what is going wrong, and the two answers are "leads nobody owns" and
- *    "leads nobody has rung". Those are tabs, not filters somebody has to think
- *    to apply.
- *  - **the row is the unit of work.** Claiming a lead, logging a call and booking
- *    the next one are each one click from the row, because a salesperson doing
- *    forty of them should not open forty pages.
- *  - **selection enables bulk.** Distributing the morning's enquiries is one
- *    action to a manager, so it is one action here.
- *  - **the capture form warns about duplicates while you type.** Not after
- *    submitting, and never as a block - the same family asking about two plans is
- *    legitimate.
+ * Row actions, bulk assign and the duplicate-warning capture form are unchanged.
  */
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { ActivityCalendar, calendarRange, iso } from "@/components/pkg/pkg_sales/ActivityCalendar";
+import { ActivityModal, ActivityTable } from "@/components/pkg/pkg_sales/Activities";
+import { LeadImportModal } from "@/components/pkg/pkg_sales/LeadImport";
+import { ActivityTemplatesPanel, ColumnChooser, savedColumns } from "@/components/pkg/pkg_sales/SalesAdmin";
+import { downloadCsv, type ExportColumn } from "@/components/shared/ExportButton";
 import {
   Badge,
   Card,
@@ -41,17 +41,28 @@ import {
 } from "@/components/ui";
 import { useConfirm } from "@/components/feedback";
 import { useToast } from "@/components/Toast";
-import { api, type LeadQuery } from "@/lib/api";
-import { byId, useAsync } from "@/lib/hooks";
+import { api } from "@/lib/api";
+import { useAsync } from "@/lib/hooks";
+import { activityTypesApi, leadActivitiesApi, salesLeadsApi, salesSettingsApi, STATUS_LABEL, US_STATES } from "@/lib/pkg/pkg_sales";
 import type {
   ActivityType,
   DuplicateMatch,
-  Lead,
   LeadRating,
   LeadSource,
   Realtor,
   User,
 } from "@/types/api";
+import type { ActivityRow, LeadGridRow } from "@/types/pkg/pkg_sales";
+
+/** What the row actions and dialogs need to know about a lead. */
+type LeadLike = {
+  id: string;
+  full_name: string;
+  status: string;
+  is_open: boolean;
+  rating: string | null;
+  is_archived: boolean;
+};
 
 const SOURCES: LeadSource[] = [
   "website",
@@ -68,6 +79,8 @@ const SOURCES: LeadSource[] = [
 
 const RATINGS: LeadRating[] = ["hot", "warm", "cold"];
 
+const STATUSES = ["new", "contacted", "qualified", "appointment", "on_hold", "converted", "lost", "no_opportunity"];
+
 const VIEWS = [
   { key: "all", label: "All leads" },
   { key: "open", label: "Open" },
@@ -76,11 +89,14 @@ const VIEWS = [
 ] as const;
 
 type View = (typeof VIEWS)[number]["key"];
+type Mode = "list" | "activities" | "calendar" | "templates";
+const MODES: readonly Mode[] = ["list", "activities", "calendar", "templates"] as const;
+const MODE_LABEL: Record<Mode, string> = { list: "List view", activities: "Activity view", calendar: "Activity calendar", templates: "Activity templates" };
 
 const PAGE_SIZE = 25;
 
 /** Hot / warm / cold in the colours a salesperson already reads them in. */
-function ratingColour(rating: LeadRating) {
+function ratingColour(rating: string) {
   return rating === "hot"
     ? "var(--danger)"
     : rating === "warm"
@@ -88,22 +104,87 @@ function ratingColour(rating: LeadRating) {
       : "var(--fg-subtle)";
 }
 
+/* ------------------------------------------------------------- columns */
+
+type ColKey =
+  | "title" | "client" | "created" | "status" | "age" | "confidence" | "revenue" | "last_contacted"
+  | "salespeople" | "source" | "proposal_status" | "proposal_viewed" | "project_type" | "cell" | "phone"
+  | "email" | "street" | "city" | "state" | "zip" | "opp_street" | "opp_city" | "opp_state" | "opp_zip"
+  | "next_activity" | "follow_up" | "notes" | "projected" | "related_job" | "sold" | "tags" | "files" | "external_ref";
+
+const COLS: { key: ColKey; label: string; right?: boolean; value: (l: LeadGridRow) => unknown }[] = [
+  { key: "title", label: "Title", value: (l) => l.title },
+  { key: "client", label: "Client contact", value: (l) => l.full_name },
+  { key: "created", label: "Created date", value: (l) => l.created_at },
+  { key: "status", label: "Lead status", value: (l) => l.status_label },
+  { key: "age", label: "Age", right: true, value: (l) => l.age_days },
+  { key: "confidence", label: "Confidence", right: true, value: (l) => (l.confidence != null ? `${l.confidence}%` : "") },
+  { key: "revenue", label: "Estimated revenue", right: true, value: (l) => [l.price_min, l.price_max].filter(Boolean).join(" - ") },
+  { key: "last_contacted", label: "Last contacted", value: (l) => l.last_contacted_on },
+  { key: "salespeople", label: "Salesperson", value: (l) => l.salesperson_names.join("; ") },
+  { key: "source", label: "Source", value: (l) => titleCase(l.source) },
+  { key: "proposal_status", label: "Proposal status", value: (l) => l.proposal_status ?? "" },
+  { key: "proposal_viewed", label: "Proposal last viewed", value: (l) => l.proposal_last_viewed ?? "" },
+  { key: "project_type", label: "Project type", value: (l) => l.project_type ?? "" },
+  { key: "cell", label: "Cell phone", value: (l) => l.mobile ?? "" },
+  { key: "phone", label: "Phone", value: (l) => l.phone ?? "" },
+  { key: "email", label: "Email address", value: (l) => l.email ?? "" },
+  { key: "street", label: "Street (contact)", value: (l) => l.street ?? "" },
+  { key: "city", label: "City (contact)", value: (l) => l.city ?? "" },
+  { key: "state", label: "State (contact)", value: (l) => l.state ?? "" },
+  { key: "zip", label: "Zip code (contact)", value: (l) => l.zip ?? "" },
+  { key: "opp_street", label: "Street (opportunity)", value: (l) => l.opp_street ?? "" },
+  { key: "opp_city", label: "City (opportunity)", value: (l) => l.opp_city ?? "" },
+  { key: "opp_state", label: "State (opportunity)", value: (l) => l.opp_state ?? "" },
+  { key: "opp_zip", label: "Zip code (opportunity)", value: (l) => l.opp_zip ?? "" },
+  { key: "next_activity", label: "Next activity", value: (l) => (l.next_activity_on ? `${l.next_activity_on} ${l.next_activity_title ?? ""}` : "") },
+  { key: "follow_up", label: "Follow up", value: (l) => l.next_follow_up ?? "" },
+  { key: "notes", label: "Notes", value: (l) => l.notes ?? "" },
+  { key: "projected", label: "Projected sales date", value: (l) => l.projected_sales_date ?? "" },
+  { key: "related_job", label: "Related job", value: (l) => l.job_name ?? "" },
+  { key: "sold", label: "Sold date", value: (l) => l.sold_on ?? "" },
+  { key: "tags", label: "Tags", value: (l) => l.tags },
+  { key: "files", label: "Files", right: true, value: (l) => l.files_count },
+  { key: "external_ref", label: "External reference", value: (l) => l.external_ref ?? "" },
+];
+const DEFAULT_COLS: ColKey[] = ["title", "client", "status", "age", "salespeople", "source", "proposal_status", "next_activity", "follow_up", "tags"];
+const COLS_KEY = "builderiq.leads.columns.v1";
+
+function viewed(v: string | null) {
+  return v ? new Date(v).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—";
+}
+
 export default function LeadsPage() {
+  const [mode, setMode] = useState<Mode>("list");
   const [view, setView] = useState<View>("all");
-  const [filters, setFilters] = useState<{ status: string; source: string; rating: string; assigned_to_id: string }>({
+  const [filters, setFilters] = useState<{ status: string; source: string; rating: string; salesperson_id: string; tag: string }>({
     status: "",
     source: "",
     rating: "",
-    assigned_to_id: "",
+    salesperson_id: "",
+    tag: "",
   });
   const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
   /** Archived leads are hidden by default. Without a way back to them, "Archive"
       is a one-way door and the Restore action has nothing to act on. */
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [cols, setCols] = useState<ColKey[]>(DEFAULT_COLS);
   /** Rows with an action in flight, so a double click cannot fire it twice. */
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setCols(savedColumns(COLS_KEY, DEFAULT_COLS, COLS.map((c) => c.key)));
+    // Deep link: /leads?view=calendar opens that view (read after mount, no Suspense needed).
+    const m = new URLSearchParams(window.location.search).get("view");
+    if (m && (MODES as readonly string[]).includes(m)) setMode(m as Mode);
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(() => setQ(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const toast = useToast();
   const { confirm, dialog: confirmDialog } = useConfirm();
@@ -112,49 +193,53 @@ export default function LeadsPage() {
   // booleans, so two dialogs can never be open at once.
   const [dialog, setDialog] = useState<
     | { kind: "capture" }
-    | { kind: "log"; lead: Lead }
-    | { kind: "lost"; lead: Lead }
-    | { kind: "followUp"; lead: Lead }
-    | { kind: "assign"; leads: Lead[] }
+    | { kind: "import" }
+    | { kind: "log"; lead: LeadLike }
+    | { kind: "lost"; lead: LeadLike }
+    | { kind: "noOpp"; lead: LeadLike }
+    | { kind: "followUp"; lead: LeadLike }
+    | { kind: "assign"; leads: LeadLike[] }
     | { kind: "realtors" }
     | null
   >(null);
 
-  const query: LeadQuery = useMemo(
-    () => ({
-      view,
-      page,
-      size: PAGE_SIZE,
-      search: search || undefined,
-      include_archived: showArchived || undefined,
-      status: filters.status || undefined,
-      source: filters.source || undefined,
-      rating: filters.rating || undefined,
-      assigned_to_id: filters.assigned_to_id || undefined,
-    }),
-    [view, page, search, showArchived, filters],
+  const grid = useAsync(
+    () =>
+      salesLeadsApi.grid({
+        search: q || undefined,
+        status: filters.status || undefined,
+        source: filters.source || undefined,
+        tag: filters.tag || undefined,
+        salesperson_id: filters.salesperson_id || undefined,
+        include_archived: showArchived || undefined,
+      }),
+    [q, filters.status, filters.source, filters.tag, filters.salesperson_id, showArchived],
   );
-
-  const leads = useAsync(() => api.listLeads(query), [query]);
   const summary = useAsync(() => api.leadSummary(), []);
   const communities = useAsync(() => api.listCommunities(), []);
   const realtors = useAsync(() => api.listRealtors(), []);
+  const tags = useAsync(() => salesLeadsApi.tags(), []);
   // listUsers is paged; the picker wants the rows.
   const staff = useAsync(() => api.listUsers().then((p) => p.items), []);
 
-  const comm = byId(communities.data);
-  const agents = byId(realtors.data);
-  const people = byId(staff.data);
-
-  const rows = leads.data?.items ?? [];
-  const total = leads.data?.total ?? 0;
+  const filtered = useMemo(() => {
+    let rows = grid.data ?? [];
+    if (view === "open") rows = rows.filter((r) => r.is_open);
+    if (view === "unassigned") rows = rows.filter((r) => r.is_open && !r.assigned_to_id);
+    if (view === "overdue") rows = rows.filter((r) => r.follow_up_overdue).sort((a, b) => (a.next_follow_up ?? "").localeCompare(b.next_follow_up ?? ""));
+    if (filters.rating) rows = rows.filter((r) => r.rating === filters.rating);
+    return rows;
+  }, [grid.data, view, filters.rating]);
+  const total = filtered.length;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   const refresh = useCallback(() => {
-    leads.reload();
+    grid.reload();
     summary.reload();
+    tags.reload();
     setSelected(new Set());
-  }, [leads, summary]);
+  }, [grid, summary, tags]);
 
   // A filter change must reset to page 1, or a narrowed result set leaves you
   // looking at an empty page 4 and wondering where the leads went.
@@ -180,34 +265,25 @@ export default function LeadsPage() {
 
   /** Which filters are on, in the words they were chosen by. */
   const activeFilters = useMemo(() => {
-    const owner = (staff.data ?? []).find((u) => u.id === filters.assigned_to_id);
+    const owner = (staff.data ?? []).find((u) => u.id === filters.salesperson_id);
     return [
-      filters.status && { key: "status" as const, label: titleCase(filters.status) },
+      filters.status && { key: "status" as const, label: STATUS_LABEL[filters.status] ? `${STATUS_LABEL[filters.status]} (${titleCase(filters.status)})` : titleCase(filters.status) },
       filters.source && { key: "source" as const, label: titleCase(filters.source) },
       filters.rating && { key: "rating" as const, label: `${titleCase(filters.rating)} leads` },
-      filters.assigned_to_id && {
-        key: "assigned_to_id" as const,
-        label: owner ? owner.full_name : "One owner",
+      filters.tag && { key: "tag" as const, label: `Tag: ${filters.tag}` },
+      filters.salesperson_id && {
+        key: "salesperson_id" as const,
+        label: owner ? owner.full_name : "One salesperson",
       },
     ].filter(Boolean) as { key: keyof typeof filters; label: string }[];
   }, [filters, staff.data]);
 
-  const selectedLeads = rows.filter((r) => selected.has(r.id));
+  const selectedLeads = (grid.data ?? []).filter((r) => selected.has(r.id));
 
   /**
-   * Every row action runs through here, so all of them behave the same way.
-   *
-   * Three things this does that the first version did not:
-   *
-   *  - **says what happened.** A salesperson who clicks Qualify and sees only the
-   *    table twitch has no idea whether it worked. Silence on success is how
-   *    people end up clicking twice.
-   *  - **shows a refusal as a message, not a browser alert.** The API already
-   *    explains itself properly ("Nobody has qualified Lin Zhao yet - qualification
-   *    is where you find out whether they can actually pay"). An `alert()` box
-   *    throws that away visually and blocks the page.
-   *  - **marks the lead busy** while it runs, so a double click cannot fire the
-   *    same transition twice.
+   * Every row action runs through here, so all of them behave the same way:
+   * says what happened, shows a refusal as a message, and marks the lead busy so a
+   * double click cannot fire the same transition twice.
    */
   const act = async (id: string, done: string, fn: () => Promise<unknown>) => {
     if (busyIds.has(id)) return;
@@ -230,11 +306,151 @@ export default function LeadsPage() {
     }
   };
 
+  const visible = COLS.filter((c) => cols.includes(c.key));
+  const exportCols: ExportColumn<LeadGridRow>[] = visible.map((c) => ({ key: c.key, label: c.label, value: c.value }));
+
+  const cell = (l: LeadGridRow, key: ColKey) => {
+    switch (key) {
+      case "title":
+        return (
+          <div>
+            <div className="flex items-center gap-1.5">
+              {l.rating && (
+                <span
+                  aria-label={`${l.rating} lead`}
+                  title={`${titleCase(l.rating)} lead`}
+                  className="inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: ratingColour(l.rating) }}
+                />
+              )}
+              <Link href={`/leads/${l.id}`} className="font-medium" style={{ color: "var(--brand)" }}>
+                {l.title}
+              </Link>
+            </div>
+            {(l.is_prequalified || l.has_home_to_sell || l.is_archived) && (
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {l.is_prequalified && <Badge tone="ok">Prequalified</Badge>}
+                {l.has_home_to_sell && <Badge tone="warn">Home to sell</Badge>}
+                {l.is_archived && <Badge tone="neutral">Archived</Badge>}
+              </div>
+            )}
+          </div>
+        );
+      case "client":
+        return (
+          <div className="text-sm">
+            <div>{l.full_name}</div>
+            {l.email ? (
+              <a href={`mailto:${l.email}`} className="text-xs" style={{ color: "var(--fg-muted)" }}>
+                {l.email}
+              </a>
+            ) : null}
+            {(l.phone || l.mobile) && (
+              <div className="text-xs">
+                <a href={`tel:${l.mobile ?? l.phone}`} style={{ color: "var(--fg-subtle)" }}>
+                  {l.mobile ?? l.phone}
+                </a>
+              </div>
+            )}
+          </div>
+        );
+      case "status":
+        return (
+          <div>
+            <StatusBadge status={l.status} />
+            <div className="mt-0.5 text-xs" style={{ color: "var(--fg-subtle)" }}>
+              {l.status_label}
+            </div>
+          </div>
+        );
+      case "age":
+        return <span className="tnum">{l.age_days} day{l.age_days === 1 ? "" : "s"}</span>;
+      case "revenue":
+        return l.price_min || l.price_max ? <span className="tnum">{l.price_min ? money(l.price_min) : "up to"} {l.price_max ? `– ${money(l.price_max)}` : "+"}</span> : "—";
+      case "salespeople":
+        return l.salesperson_names.length ? (
+          l.salesperson_names.join(", ")
+        ) : l.is_open ? (
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={busyIds.has(l.id)}
+            onClick={() => act(l.id, `${l.full_name} is yours`, () => api.claimLead(l.id))}
+          >
+            Claim
+          </button>
+        ) : (
+          "—"
+        );
+      case "source":
+        return <Badge tone="neutral">{titleCase(l.source)}</Badge>;
+      case "proposal_status":
+        return l.proposal_status ? <StatusBadge status={l.proposal_status} /> : "—";
+      case "proposal_viewed":
+        return viewed(l.proposal_last_viewed);
+      case "next_activity":
+        return l.next_activity_on ? (
+          <div className="text-sm">
+            <span className="tnum">{day(l.next_activity_on)}</span>
+            <div className="max-w-[12rem] truncate text-xs" style={{ color: "var(--fg-subtle)" }}>
+              {l.next_activity_title}
+            </div>
+          </div>
+        ) : (
+          "—"
+        );
+      case "follow_up":
+        return l.next_follow_up ? (
+          <span className="tnum" style={l.follow_up_overdue ? { color: "var(--danger)", fontWeight: 600 } : undefined}>
+            {day(l.next_follow_up)}
+          </span>
+        ) : l.is_open ? (
+          // Not a dash: a lead with no next step is the thing this column exists
+          // to expose, and one click fixes it.
+          <button className="btn btn-ghost btn-sm" onClick={() => setDialog({ kind: "followUp", lead: l })}>
+            Set
+          </button>
+        ) : (
+          "—"
+        );
+      case "related_job":
+        return l.job_id ? (
+          <Link href={`/jobs/${l.job_id}`} style={{ color: "var(--brand)" }}>
+            {l.job_name}
+          </Link>
+        ) : (
+          "—"
+        );
+      case "tags":
+        return l.tags.length ? (
+          <div className="flex flex-wrap gap-1">
+            {l.tags.map((t) => (
+              <button key={t} className="chip" onClick={() => narrow({ tag: t })} title="Filter by this tag">
+                {t}
+              </button>
+            ))}
+          </div>
+        ) : (
+          "—"
+        );
+      case "created":
+      case "last_contacted":
+      case "projected":
+      case "sold": {
+        const v = key === "created" ? l.created_at : key === "last_contacted" ? l.last_contacted_on : key === "projected" ? l.projected_sales_date : l.sold_on;
+        return v ? <span className="tnum">{day(v)}</span> : "—";
+      }
+      default: {
+        const v = COLS.find((c) => c.key === key)!.value(l);
+        return v === "" || v === null || v === undefined ? "—" : String(v);
+      }
+    }
+  };
+
   return (
     <>
       <PageHeader
         title="Leads"
-        subtitle="Prospects before they become buyers. The source is kept through conversion, so marketing spend can be traced to a completed sale rather than only to an enquiry."
+        subtitle="Lead opportunities before they become jobs. The source is kept through to the sale, so marketing spend can be traced to a signed job rather than only to an enquiry."
         action={
           <div className="flex flex-wrap gap-2">
             <button className="btn btn-ghost" onClick={() => setDialog({ kind: "realtors" })}>
@@ -243,469 +459,369 @@ export default function LeadsPage() {
             <Link href="/leads/sources" className="btn btn-ghost">
               Lead sources
             </Link>
-            <Link href="/reports" className="btn btn-ghost">
+            <Link href="/leads/contacts" className="btn btn-ghost">
+              Contacts
+            </Link>
+            <Link href="/leads/forms" className="btn btn-ghost">
+              Add contact form to website
+            </Link>
+            <Link href="/reports/leads" className="btn btn-ghost">
               Reports
             </Link>
+            <button className="btn btn-ghost" onClick={() => setDialog({ kind: "import" })}>
+              Import leads
+            </button>
             <button className="btn btn-primary" onClick={() => setDialog({ kind: "capture" })}>
-              Capture lead
+              Lead opportunity
             </button>
           </div>
         }
       />
 
-      {summary.data && (
-        <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatTile label="Open" value={summary.data.open} hint="Still being worked" />
-          <StatTile
-            label="Unassigned"
-            value={summary.data.unassigned}
-            hint="Nobody owns these"
-            tone={summary.data.unassigned > 0 ? "warn" : "default"}
-          />
-          <StatTile
-            label="Needs chasing"
-            value={summary.data.overdue}
-            hint="Follow-up date has passed"
-            tone={summary.data.overdue > 0 ? "danger" : "ok"}
-          />
-          <StatTile label="Due today" value={summary.data.due_today} hint="On today's call list" />
-        </div>
-      )}
-
-      {/* Queues first: they are why somebody opened this page. */}
-      <div className="mb-4 flex flex-wrap items-center gap-1.5" role="tablist">
-        {VIEWS.map((v) => {
-          const count =
-            v.key === "unassigned"
-              ? summary.data?.unassigned
-              : v.key === "overdue"
-                ? summary.data?.overdue
-                : v.key === "open"
-                  ? summary.data?.open
-                  : undefined;
-          return (
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Lead views">
+          {MODES.map((m) => (
             <button
-              key={v.key}
+              key={m}
               role="tab"
-              aria-selected={view === v.key}
+              aria-selected={mode === m}
               className="btn btn-ghost btn-sm"
-              onClick={() => changeView(v.key)}
-              style={
-                view === v.key
-                  ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 }
-                  : {}
-              }
+              onClick={() => setMode(m)}
+              style={mode === m ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 } : {}}
             >
-              {v.label}
-              {count ? (
-                <span
-                  className="tnum ml-1.5 rounded-full px-1.5 py-0.5 text-[0.65rem] font-semibold"
-                  style={{
-                    background: v.key === "overdue" ? "var(--danger-soft)" : "var(--neutral-soft)",
-                    color: v.key === "overdue" ? "var(--danger)" : "var(--fg-muted)",
-                  }}
-                >
-                  {count}
-                </span>
-              ) : null}
+              {MODE_LABEL[m]}
             </button>
-          );
-        })}
-      </div>
-
-      {/* One search box and one Filters button, rather than four full-width
-          selects stacked down the page. Whatever is switched on is shown as a
-          removable chip, so the state of the list is readable without opening
-          anything. */}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[16rem] flex-1 sm:max-w-sm">
-          <input
-            className="input"
-            placeholder="Search name, email, phone, town…"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-          />
+          ))}
         </div>
-
-        <Popover label="Filters" badge={activeFilters.length} width={300}>
-          <div className="space-y-3">
-            {view === "all" && (
-              <Field label="Status">
-                <select
-                  className="input"
-                  value={filters.status}
-                  onChange={(e) => narrow({ status: e.target.value })}
-                >
-                  <option value="">Any status</option>
-                  {["new", "contacted", "qualified", "appointment", "converted", "lost"].map(
-                    (s) => (
-                      <option key={s} value={s}>
-                        {titleCase(s)}
-                      </option>
-                    ),
-                  )}
-                </select>
-              </Field>
-            )}
-            <Field label="Source">
-              <select
-                className="input"
-                value={filters.source}
-                onChange={(e) => narrow({ source: e.target.value })}
-              >
-                <option value="">Any source</option>
-                {SOURCES.map((s) => (
-                  <option key={s} value={s}>
-                    {titleCase(s)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Rating">
-              <select
-                className="input"
-                value={filters.rating}
-                onChange={(e) => narrow({ rating: e.target.value })}
-              >
-                <option value="">Any rating</option>
-                {RATINGS.map((r) => (
-                  <option key={r} value={r}>
-                    {titleCase(r)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Owner">
-              <select
-                className="input"
-                value={filters.assigned_to_id}
-                onChange={(e) => narrow({ assigned_to_id: e.target.value })}
-              >
-                <option value="">Anyone</option>
-                {(staff.data ?? []).map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.full_name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <label
-              className="flex items-center gap-2 border-t pt-3 text-sm"
-              style={{ borderColor: "var(--border)" }}
-            >
-              <input
-                type="checkbox"
-                checked={showArchived}
-                onChange={(e) => {
-                  setShowArchived(e.target.checked);
-                  setPage(1);
-                }}
-              />{" "}
-              Include archived leads
-            </label>
-          </div>
-        </Popover>
-
-        {activeFilters.map((f) => (
-          <button
-            key={f.key}
-            className="chip"
-            onClick={() => narrow({ [f.key]: "" } as Partial<typeof filters>)}
-            title="Remove this filter"
-          >
-            {f.label}
-            <span aria-hidden className="ml-1 opacity-60">
-              ×
-            </span>
-          </button>
-        ))}
-
-        {(search || activeFilters.length > 0) && (
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={() => {
-              setSearch("");
-              setFilters({ status: "", source: "", rating: "", assigned_to_id: "" });
-              setPage(1);
-            }}
-          >
-            Clear all
-          </button>
-        )}
-
-        <span className="tnum ml-auto text-sm" style={{ color: "var(--fg-muted)" }}>
-          {total === 0 ? "No leads" : `${total} lead${total === 1 ? "" : "s"}`}
+        <span className="ml-auto flex gap-2 text-sm">
+          <Link href="/sales" className="btn btn-ghost btn-sm">
+            Lead proposals
+          </Link>
+          <Link href="/map?layer=lead" className="btn btn-ghost btn-sm">
+            Map
+          </Link>
         </span>
       </div>
 
-      {/* The bulk bar only exists when something is selected - an always-visible
-          row of disabled buttons is noise. */}
-      {selected.size > 0 && (
-        <div
-          className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--radius)] px-3 py-2"
-          style={{ background: "var(--brand-soft)", color: "var(--brand-fg)" }}
-        >
-          <span className="text-sm font-semibold">{selected.size} selected</span>
-          <button className="btn btn-sm btn-ghost" onClick={() => setDialog({ kind: "assign", leads: selectedLeads })}>
-            Assign to…
-          </button>
-          <button
-            className="btn btn-sm btn-ghost"
-            onClick={() =>
-              confirm({
-                title: `Return ${selected.size} lead${selected.size === 1 ? "" : "s"} to the pool?`,
-                body: "They will have no owner and will appear in the Unassigned queue for somebody to pick up.",
-                confirmLabel: "Unassign",
-                onConfirm: async () => {
-                  try {
-                    const r = await api.bulkAssignLeads([...selected], null);
-                    toast.success(
-                      `${r.assigned} lead${r.assigned === 1 ? "" : "s"} returned to the pool`,
-                      r.skipped.length ? `${r.skipped.length} skipped: ${r.skipped.join(", ")}` : undefined,
-                    );
-                    refresh();
-                  } catch (err) {
-                    toast.error(
-                      "Could not unassign those",
-                      err instanceof Error ? err.message : undefined,
-                    );
-                  }
-                },
-              })
-            }
-          >
-            Unassign
-          </button>
-          <button className="btn btn-sm btn-ghost" onClick={() => setSelected(new Set())}>
-            Clear selection
-          </button>
-        </div>
+      {mode === "activities" && <ActivitiesView staff={staff.data ?? []} leads={grid.data ?? []} />}
+      {mode === "calendar" && <CalendarView staff={staff.data ?? []} leads={grid.data ?? []} />}
+      {mode === "templates" && (
+        <ActivityTemplatesPanel leads={(grid.data ?? []).filter((l) => l.is_open).map((l) => ({ id: l.id, name: l.title }))} staff={staff.data ?? []} />
       )}
 
-      {leads.error && <ErrorNote message={leads.error} />}
+      {mode === "list" && (
+        <>
+          {summary.data && (
+            <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <StatTile label="Open" value={summary.data.open} hint="Still being worked" />
+              <StatTile
+                label="Unassigned"
+                value={summary.data.unassigned}
+                hint="Nobody owns these"
+                tone={summary.data.unassigned > 0 ? "warn" : "default"}
+              />
+              <StatTile
+                label="Needs chasing"
+                value={summary.data.overdue}
+                hint="Follow-up date has passed"
+                tone={summary.data.overdue > 0 ? "danger" : "ok"}
+              />
+              <StatTile label="Due today" value={summary.data.due_today} hint="On today's call list" />
+            </div>
+          )}
 
-      <Card padded={false}>
-        {leads.loading ? (
-          <Loading />
-        ) : (
-          <DataTable
-            columns={[
-              {
-                key: "pick",
-                label: (
+          {/* Queues first: they are why somebody opened this page. */}
+          <div className="mb-4 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Lead queues">
+            {VIEWS.map((v) => {
+              const count =
+                v.key === "unassigned"
+                  ? summary.data?.unassigned
+                  : v.key === "overdue"
+                    ? summary.data?.overdue
+                    : v.key === "open"
+                      ? summary.data?.open
+                      : undefined;
+              return (
+                <button
+                  key={v.key}
+                  role="tab"
+                  aria-selected={view === v.key}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => changeView(v.key)}
+                  style={
+                    view === v.key
+                      ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 }
+                      : {}
+                  }
+                >
+                  {v.label}
+                  {count ? (
+                    <span
+                      className="tnum ml-1.5 rounded-full px-1.5 py-0.5 text-[0.65rem] font-semibold"
+                      style={{
+                        background: v.key === "overdue" ? "var(--danger-soft)" : "var(--neutral-soft)",
+                        color: v.key === "overdue" ? "var(--danger)" : "var(--fg-muted)",
+                      }}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[14rem] flex-1 sm:max-w-sm">
+              <input
+                className="input"
+                placeholder="Search title, name, email, phone, city…"
+                aria-label="Search leads"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </div>
+
+            <Popover label="Filters" badge={activeFilters.length} width={300}>
+              <div className="space-y-3">
+                <Field label="Status">
+                  <select className="input" value={filters.status} onChange={(e) => narrow({ status: e.target.value })} aria-label="Status filter">
+                    <option value="">Any status</option>
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {STATUS_LABEL[s]} — {titleCase(s)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Source">
+                  <select className="input" value={filters.source} onChange={(e) => narrow({ source: e.target.value })}>
+                    <option value="">Any source</option>
+                    {SOURCES.map((s) => (
+                      <option key={s} value={s}>
+                        {titleCase(s)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Tag">
+                  <select className="input" value={filters.tag} onChange={(e) => narrow({ tag: e.target.value })} aria-label="Tag filter">
+                    <option value="">Any tag</option>
+                    {(tags.data ?? []).map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Rating">
+                  <select className="input" value={filters.rating} onChange={(e) => narrow({ rating: e.target.value })}>
+                    <option value="">Any rating</option>
+                    {RATINGS.map((r) => (
+                      <option key={r} value={r}>
+                        {titleCase(r)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Salesperson">
+                  <select className="input" value={filters.salesperson_id} onChange={(e) => narrow({ salesperson_id: e.target.value })}>
+                    <option value="">Anyone</option>
+                    {(staff.data ?? []).map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <label className="flex items-center gap-2 border-t pt-3 text-sm" style={{ borderColor: "var(--border)" }}>
                   <input
                     type="checkbox"
-                    aria-label="Select every lead on this page"
-                    checked={allOnPageSelected}
-                    onChange={() =>
-                      setSelected((s) => {
-                        // Toggling off clears only this page, not a selection the
-                        // user built up across several.
-                        const next = new Set(s);
-                        if (allOnPageSelected) rows.forEach((r) => next.delete(r.id));
-                        else rows.forEach((r) => next.add(r.id));
-                        return next;
-                      })
-                    }
-                  />
-                ),
-              },
-              { key: "name", label: "Name" },
-              { key: "contact", label: "Contact" },
-              { key: "source", label: "Source" },
-              { key: "interest", label: "Interest" },
-              { key: "owner", label: "Owner" },
-              { key: "status", label: "Status" },
-              { key: "follow", label: "Follow up", align: "right" },
-              { key: "actions", label: "", align: "right" },
-            ]}
-            empty={
-              view === "overdue"
-                ? "Nothing overdue. Every open lead has been chased on time."
-                : view === "unassigned"
-                  ? "Every open lead has an owner."
-                  : "No leads match this filter."
-            }
-          >
-            {rows.map((l) => (
-              <tr
-                key={l.id}
-                // A left accent rather than a flooded red row. The whole row in
-                // danger-soft shouted over the content it was meant to draw you to,
-                // and with several overdue leads the table became unreadable.
-                style={{
-                  ...(l.follow_up_overdue
-                    ? { boxShadow: "inset 3px 0 0 0 var(--danger)" }
-                    : {}),
-                  ...(l.is_archived ? { opacity: 0.55 } : {}),
+                    checked={showArchived}
+                    onChange={(e) => {
+                      setShowArchived(e.target.checked);
+                      setPage(1);
+                    }}
+                  />{" "}
+                  Include archived leads
+                </label>
+              </div>
+            </Popover>
+
+            <ColumnChooser all={COLS.map((c) => ({ key: c.key, label: c.label }))} visible={cols} onChange={setCols} storageKey={COLS_KEY} />
+            <button className="btn btn-ghost" disabled={!filtered.length} onClick={() => downloadCsv("leads", filtered, exportCols)}>
+              Export
+            </button>
+
+            {activeFilters.map((f) => (
+              <button
+                key={f.key}
+                className="chip"
+                onClick={() => narrow({ [f.key]: "" } as Partial<typeof filters>)}
+                title="Remove this filter"
+              >
+                {f.label}
+                <span aria-hidden className="ml-1 opacity-60">
+                  ×
+                </span>
+              </button>
+            ))}
+
+            {(search || activeFilters.length > 0) && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setSearch("");
+                  setFilters({ status: "", source: "", rating: "", salesperson_id: "", tag: "" });
+                  setPage(1);
                 }}
               >
-                <td style={{ width: 34 }}>
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${l.full_name}`}
-                    checked={selected.has(l.id)}
-                    onChange={() => toggle(l.id)}
-                  />
-                </td>
+                Clear all
+              </button>
+            )}
 
-                <td>
-                  <div className="flex items-center gap-1.5">
-                    {/* Rating as a dot, not a badge: it is read at a glance and a
-                        third word competing with the status badge was noise. */}
-                    {l.rating && (
-                      <span
-                        aria-label={`${l.rating} lead`}
-                        title={`${titleCase(l.rating)} lead`}
-                        className="inline-block h-2 w-2 shrink-0 rounded-full"
-                        style={{ background: ratingColour(l.rating) }}
-                      />
-                    )}
-                    <Link
-                      href={`/leads/${l.id}`}
-                      className="font-medium"
-                      style={{ color: "var(--brand)" }}
-                    >
-                      {l.full_name}
-                    </Link>
-                  </div>
-                  {(l.is_prequalified || l.has_home_to_sell || l.is_archived) && (
-                    <div className="mt-1 flex flex-wrap items-center gap-1">
-                      {l.is_prequalified && <Badge tone="ok">Prequalified</Badge>}
-                      {l.has_home_to_sell && <Badge tone="warn">Home to sell</Badge>}
-                      {l.is_archived && <Badge tone="neutral">Archived</Badge>}
-                    </div>
-                  )}
-                </td>
-
-                <td className="text-sm">
-                  {l.email ? (
-                    <a href={`mailto:${l.email}`} style={{ color: "var(--fg-muted)" }}>
-                      {l.email}
-                    </a>
-                  ) : (
-                    <span style={{ color: "var(--fg-subtle)" }}>No email</span>
-                  )}
-                  {(l.phone || l.mobile) && (
-                    <div className="text-xs">
-                      {/* Tappable, because this list is worked from a phone as
-                          often as a desk. */}
-                      <a href={`tel:${l.mobile ?? l.phone}`} style={{ color: "var(--fg-subtle)" }}>
-                        {l.mobile ?? l.phone}
-                      </a>
-                    </div>
-                  )}
-                </td>
-
-                <td>
-                  <Badge tone="neutral">{titleCase(l.source)}</Badge>
-                  {(l.realtor_id || l.campaign) && (
-                    <div className="mt-0.5 text-xs" style={{ color: "var(--fg-subtle)" }}>
-                      {l.realtor_id ? (agents.get(l.realtor_id)?.name ?? "Agent") : l.campaign}
-                    </div>
-                  )}
-                </td>
-
-                <td className="text-sm">
-                  {l.community_id ? (comm.get(l.community_id)?.name ?? "—") : "—"}
-                  {(l.price_min || l.price_max) && (
-                    <div className="tnum text-xs" style={{ color: "var(--fg-subtle)" }}>
-                      {l.price_min ? money(l.price_min) : "up to"} {l.price_max ? `– ${money(l.price_max)}` : "+"}
-                      {l.bedrooms_needed ? ` · ${l.bedrooms_needed} bed` : ""}
-                    </div>
-                  )}
-                </td>
-
-                <td className="text-sm">
-                  {l.assigned_to_id ? (
-                    (people.get(l.assigned_to_id)?.full_name ?? "—")
-                  ) : (
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      disabled={busyIds.has(l.id)}
-                      onClick={() =>
-                        act(l.id, `${l.full_name} is yours`, () => api.claimLead(l.id))
-                      }
-                    >
-                      Claim
-                    </button>
-                  )}
-                </td>
-
-                <td>
-                  <StatusBadge status={l.status} />
-                </td>
-
-                <td className="num text-sm">
-                  {l.next_follow_up ? (
-                    <span
-                      className="tnum"
-                      style={
-                        l.follow_up_overdue
-                          ? { color: "var(--danger)", fontWeight: 600 }
-                          : undefined
-                      }
-                    >
-                      {day(l.next_follow_up)}
-                    </span>
-                  ) : l.is_open ? (
-                    // Not a dash: a lead with no next step is the thing this
-                    // column exists to expose, and one click fixes it.
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setDialog({ kind: "followUp", lead: l })}
-                    >
-                      Set
-                    </button>
-                  ) : (
-                    <span style={{ color: "var(--fg-subtle)" }}>—</span>
-                  )}
-                  {l.last_contacted_on && (
-                    <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-                      last {day(l.last_contacted_on)}
-                    </div>
-                  )}
-                </td>
-
-                <td className="num">
-                  <RowActions
-                    lead={l}
-                    busy={busyIds.has(l.id)}
-                    onDialog={(d) =>
-                      setDialog(
-                        d.kind === "assign"
-                          ? { kind: "assign", leads: [d.lead] }
-                          : (d as { kind: "log" | "lost" | "followUp"; lead: Lead }),
-                      )
-                    }
-                    onAct={act}
-                    onConfirm={confirm}
-                  />
-                </td>
-              </tr>
-            ))}
-          </DataTable>
-        )}
-      </Card>
-
-      <div className="mt-3 flex items-center justify-end text-sm" style={{ color: "var(--fg-muted)" }}>
-        {pages > 1 && (
-          <div className="flex items-center gap-2">
-            <button className="btn btn-ghost btn-sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-              Previous
-            </button>
-            <span className="tnum">
-              Page {page} of {pages}
+            <span className="tnum ml-auto text-sm" style={{ color: "var(--fg-muted)" }}>
+              {total === 0 ? "No leads" : `${total} lead${total === 1 ? "" : "s"}`}
             </span>
-            <button className="btn btn-ghost btn-sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
-              Next
-            </button>
           </div>
-        )}
-      </div>
+
+          {/* The bulk bar only exists when something is selected. */}
+          {selected.size > 0 && (
+            <div
+              className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--radius)] px-3 py-2"
+              style={{ background: "var(--brand-soft)", color: "var(--brand-fg)" }}
+            >
+              <span className="text-sm font-semibold">{selected.size} selected</span>
+              <button className="btn btn-sm btn-ghost" onClick={() => setDialog({ kind: "assign", leads: selectedLeads })}>
+                Assign to…
+              </button>
+              <button
+                className="btn btn-sm btn-ghost"
+                onClick={() =>
+                  confirm({
+                    title: `Return ${selected.size} lead${selected.size === 1 ? "" : "s"} to the pool?`,
+                    body: "They will have no owner and will appear in the Unassigned queue for somebody to pick up.",
+                    confirmLabel: "Unassign",
+                    onConfirm: async () => {
+                      try {
+                        const r = await api.bulkAssignLeads([...selected], null);
+                        toast.success(
+                          `${r.assigned} lead${r.assigned === 1 ? "" : "s"} returned to the pool`,
+                          r.skipped.length ? `${r.skipped.length} skipped: ${r.skipped.join(", ")}` : undefined,
+                        );
+                        refresh();
+                      } catch (err) {
+                        toast.error("Could not unassign those", err instanceof Error ? err.message : undefined);
+                      }
+                    },
+                  })
+                }
+              >
+                Unassign
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => downloadCsv("leads-selected", selectedLeads, exportCols)}>
+                Export selected
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => setSelected(new Set())}>
+                Clear selection
+              </button>
+            </div>
+          )}
+
+          {grid.error && <ErrorNote message={grid.error} />}
+
+          <Card padded={false}>
+            {grid.loading && !grid.data ? (
+              <Loading />
+            ) : (
+              <DataTable
+                columns={[
+                  {
+                    key: "pick",
+                    label: (
+                      <input
+                        type="checkbox"
+                        aria-label="Select every lead on this page"
+                        checked={allOnPageSelected}
+                        onChange={() =>
+                          setSelected((s) => {
+                            const next = new Set(s);
+                            if (allOnPageSelected) rows.forEach((r) => next.delete(r.id));
+                            else rows.forEach((r) => next.add(r.id));
+                            return next;
+                          })
+                        }
+                      />
+                    ),
+                  },
+                  ...visible.map((c) => ({ key: c.key, label: c.label, align: c.right ? ("right" as const) : undefined })),
+                  { key: "actions", label: "", align: "right" },
+                ]}
+                empty={
+                  view === "overdue"
+                    ? "Nothing overdue. Every open lead has been chased on time."
+                    : view === "unassigned"
+                      ? "Every open lead has an owner."
+                      : "No leads match this filter."
+                }
+              >
+                {rows.map((l) => (
+                  <tr
+                    key={l.id}
+                    style={{
+                      ...(l.follow_up_overdue ? { boxShadow: "inset 3px 0 0 0 var(--danger)" } : {}),
+                      ...(l.is_archived ? { opacity: 0.55 } : {}),
+                    }}
+                  >
+                    <td style={{ width: 34 }}>
+                      <input type="checkbox" aria-label={`Select ${l.full_name}`} checked={selected.has(l.id)} onChange={() => toggle(l.id)} />
+                    </td>
+                    {visible.map((c) => (
+                      <td key={c.key} className={c.right ? "num text-sm" : "text-sm"} style={c.key === "title" ? { minWidth: "14rem" } : undefined}>
+                        {cell(l, c.key)}
+                      </td>
+                    ))}
+                    <td className="num w-px whitespace-nowrap">
+                      <RowActions
+                        lead={l}
+                        busy={busyIds.has(l.id)}
+                        onDialog={(d) =>
+                          setDialog(
+                            d.kind === "assign"
+                              ? { kind: "assign", leads: [d.lead] }
+                              : (d as { kind: "log" | "lost" | "followUp" | "noOpp"; lead: LeadLike }),
+                          )
+                        }
+                        onAct={act}
+                        onConfirm={confirm}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </DataTable>
+            )}
+          </Card>
+
+          <div className="mt-3 flex items-center justify-end text-sm" style={{ color: "var(--fg-muted)" }}>
+            {pages > 1 && (
+              <div className="flex items-center gap-2">
+                <button className="btn btn-ghost btn-sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+                  Previous
+                </button>
+                <span className="tnum">
+                  Page {page} of {pages}
+                </span>
+                <button className="btn btn-ghost btn-sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
+                  Next
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {dialog?.kind === "capture" && (
         <CaptureLead
@@ -719,11 +835,23 @@ export default function LeadsPage() {
           }}
         />
       )}
+      {dialog?.kind === "import" && (
+        <LeadImportModal
+          onClose={() => setDialog(null)}
+          onDone={() => {
+            setDialog(null);
+            refresh();
+          }}
+        />
+      )}
       {dialog?.kind === "log" && (
         <LogTouch lead={dialog.lead} onClose={() => setDialog(null)} onDone={() => { setDialog(null); refresh(); }} />
       )}
       {dialog?.kind === "lost" && (
         <MarkLost lead={dialog.lead} onClose={() => setDialog(null)} onDone={() => { setDialog(null); refresh(); }} />
+      )}
+      {dialog?.kind === "noOpp" && (
+        <NoOpportunity lead={dialog.lead} onClose={() => setDialog(null)} onDone={() => { setDialog(null); refresh(); }} />
       )}
       {dialog?.kind === "followUp" && (
         <SetFollowUp lead={dialog.lead} onClose={() => setDialog(null)} onDone={() => { setDialog(null); refresh(); }} />
@@ -742,6 +870,223 @@ export default function LeadsPage() {
 
       {confirmDialog}
     </>
+  );
+}
+
+/* ------------------------------------------------------ activity views */
+
+function ActivitiesView({ staff, leads }: { staff: User[]; leads: LeadGridRow[] }) {
+  const [state, setState] = useState<"" | "scheduled" | "completed">("scheduled");
+  const [who, setWho] = useState("");
+  const [typeId, setTypeId] = useState("");
+  const [range, setRange] = useState({ start: "", end: "" });
+  const types = useAsync(() => activityTypesApi.list(), []);
+  const list = useAsync(
+    () =>
+      leadActivitiesApi.list({
+        completed: state === "" ? undefined : state === "completed",
+        assigned_to_id: who || undefined,
+        activity_type_id: typeId || undefined,
+        start: range.start || undefined,
+        end: range.end || undefined,
+      }),
+    [state, who, typeId, range.start, range.end],
+  );
+  const [edit, setEdit] = useState<ActivityRow | "new" | "log" | null>(null);
+  const rows = useMemo(
+    () => (state === "scheduled" ? [...(list.data ?? [])].sort((a, b) => (a.occurred_on ?? "").localeCompare(b.occurred_on ?? "") || (a.start_time ?? "").localeCompare(b.start_time ?? "")) : list.data ?? []),
+    [list.data, state],
+  );
+  const exportCols: ExportColumn<ActivityRow>[] = [
+    { key: "occurred_on", label: "Date" },
+    { key: "start_time", label: "Start" },
+    { key: "end_time", label: "End" },
+    { key: "type_name", label: "Type" },
+    { key: "lead_name", label: "Lead" },
+    { key: "summary", label: "Activity" },
+    { key: "assigned_to_name", label: "Assigned to" },
+    { key: "location", label: "Location" },
+    { key: "status", label: "Status", value: (a) => (a.is_completed ? "Completed" : a.is_overdue ? "Overdue" : "Scheduled") },
+  ];
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+        <button className="btn btn-ghost" disabled={!rows.length} onClick={() => downloadCsv("lead-activities", rows, exportCols)}>
+          Export
+        </button>
+        <button className="btn btn-ghost" onClick={() => setEdit("log")}>
+          Log completed activity
+        </button>
+        <button className="btn btn-primary" onClick={() => setEdit("new")}>
+          Lead activity
+        </button>
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <select className="input input-inline" value={state} onChange={(e) => setState(e.target.value as typeof state)} aria-label="Activity state">
+          <option value="scheduled">Scheduled</option>
+          <option value="completed">Completed</option>
+          <option value="">All</option>
+        </select>
+        <select className="input input-inline" value={who} onChange={(e) => setWho(e.target.value)} aria-label="Assigned to filter">
+          <option value="">Anyone</option>
+          {staff.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.full_name}
+            </option>
+          ))}
+        </select>
+        <select className="input input-inline" value={typeId} onChange={(e) => setTypeId(e.target.value)} aria-label="Type filter">
+          <option value="">Any type</option>
+          {(types.data ?? []).map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+        <input type="date" className="input input-inline" value={range.start} onChange={(e) => setRange({ ...range, start: e.target.value })} aria-label="From date" />
+        <input type="date" className="input input-inline" value={range.end} onChange={(e) => setRange({ ...range, end: e.target.value })} aria-label="To date" />
+      </div>
+      {list.error && <ErrorNote message={list.error} />}
+      <Card padded={false}>{list.loading && !list.data ? <Loading /> : <ActivityTable rows={rows} onEdit={(a) => setEdit(a)} onChanged={() => list.reload()} />}</Card>
+      {edit && (
+        <ActivityModal
+          leads={leads.filter((l) => l.is_open || edit !== "new").map((l) => ({ id: l.id, name: l.title }))}
+          types={types.data ?? []}
+          staff={staff}
+          initial={typeof edit === "object" ? edit : null}
+          completed={edit === "log"}
+          onClose={() => setEdit(null)}
+          onSaved={() => {
+            setEdit(null);
+            list.reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function CalendarView({ staff, leads }: { staff: User[]; leads: LeadGridRow[] }) {
+  const settings = useAsync(() => salesSettingsApi.get(), []);
+  const [view, setView] = useState<"week" | "day" | null>(null);
+  const [anchor, setAnchor] = useState(() => new Date());
+  const [who, setWho] = useState("");
+  const effective = view ?? settings.data?.activity_calendar_view ?? "week";
+  const { days } = calendarRange(effective, anchor);
+  const start = iso(days[0]);
+  const end = iso(days[days.length - 1]);
+  const types = useAsync(() => activityTypesApi.list(), []);
+  const list = useAsync(() => leadActivitiesApi.list({ start, end, assigned_to_id: who || undefined }), [start, end, who]);
+  const [edit, setEdit] = useState<{ row?: ActivityRow; date?: string; time?: string } | null>(null);
+  const step = (n: number) => setAnchor((a) => new Date(a.getFullYear(), a.getMonth(), a.getDate() + n * (effective === "week" ? 7 : 1)));
+  const label =
+    effective === "week"
+      ? `${days[0].toLocaleDateString("en-US", { month: "short", day: "numeric" })} – ${days[6].toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
+      : days[0].toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  return (
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <button className="btn btn-ghost btn-sm" onClick={() => step(-1)} aria-label="Previous">
+          ‹
+        </button>
+        <button className="btn btn-ghost btn-sm" onClick={() => setAnchor(new Date())}>
+          Today
+        </button>
+        <button className="btn btn-ghost btn-sm" onClick={() => step(1)} aria-label="Next">
+          ›
+        </button>
+        <span className="text-sm font-semibold" data-testid="calendar-range">
+          {label}
+        </span>
+        <span className="ml-auto flex flex-wrap gap-2">
+          <select className="input input-inline" value={who} onChange={(e) => setWho(e.target.value)} aria-label="Calendar assigned to filter">
+            <option value="">Everyone</option>
+            {staff.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.full_name}
+              </option>
+            ))}
+          </select>
+          {(["week", "day"] as const).map((v) => (
+            <button
+              key={v}
+              className="btn btn-sm btn-ghost"
+              aria-pressed={effective === v}
+              style={effective === v ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 } : undefined}
+              onClick={() => setView(v)}
+            >
+              {titleCase(v)}
+            </button>
+          ))}
+          <button className="btn btn-primary btn-sm" onClick={() => setEdit({ date: iso(anchor) })}>
+            Lead activity
+          </button>
+        </span>
+      </div>
+      {list.error && <ErrorNote message={list.error} />}
+      <Card padded={false}>
+        <ActivityCalendar
+          view={effective}
+          anchor={anchor}
+          rows={list.data ?? []}
+          onSelect={(row) => setEdit({ row })}
+          onSlot={(date, time) => setEdit({ date, time })}
+        />
+      </Card>
+      {edit && (
+        <ActivityModal
+          leads={leads.filter((l) => l.is_open).map((l) => ({ id: l.id, name: l.title }))}
+          types={types.data ?? []}
+          staff={staff}
+          initial={edit.row ?? null}
+          defaults={{ occurred_on: edit.date, start_time: edit.time, end_time: edit.time ? `${String(Math.min(23, Number(edit.time.slice(0, 2)) + 1)).padStart(2, "0")}:00` : undefined }}
+          onClose={() => setEdit(null)}
+          onSaved={() => {
+            setEdit(null);
+            list.reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/* --------------------------------------------------------- no opportunity */
+
+function NoOpportunity({ lead, onClose, onDone }: { lead: LeadLike; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.setLeadStatus(lead.id, { status: "no_opportunity" as never, reason: reason || undefined });
+      toast.info(`${lead.full_name} closed as no opportunity`);
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not close the lead");
+    }
+  }
+  return (
+    <Modal open title={`No opportunity — ${lead.full_name}`} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-sm" style={{ color: "var(--fg-muted)" }}>
+          For enquiries that were never a job — a vendor pitch, outside the service area. Kept apart from lost leads so the win rate stays honest. It can be reopened.
+        </p>
+        <Field label="Why (optional)">
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="No opportunity reason" />
+        </Field>
+        {error && <ErrorNote message={error} />}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary">
+            Close as no opportunity
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -767,9 +1112,9 @@ function RowActions({
   onAct,
   onConfirm,
 }: {
-  lead: Lead;
+  lead: LeadLike;
   busy: boolean;
-  onDialog: (d: { kind: "log" | "lost" | "followUp" | "assign"; lead: Lead }) => void;
+  onDialog: (d: { kind: "log" | "lost" | "followUp" | "assign" | "noOpp"; lead: LeadLike }) => void;
   onAct: (id: string, done: string, fn: () => Promise<unknown>) => Promise<void>;
   onConfirm: (opts: {
     title: string;
@@ -787,16 +1132,16 @@ function RowActions({
     items.push({ label: "Schedule follow-up", run: () => onDialog({ kind: "followUp", lead }) });
     items.push({ label: "Assign to…", run: () => onDialog({ kind: "assign", lead }) });
 
-    if (lead.status === "new") {
+    if (lead.status === "new" || lead.status === "on_hold") {
       items.push({
-        label: "Mark contacted",
+        label: lead.status === "on_hold" ? "Resume (contacted)" : "Mark contacted",
         run: () =>
           onAct(lead.id, `${who} marked contacted`, () =>
             api.setLeadStatus(lead.id, { status: "contacted" }),
           ),
       });
     }
-    if (lead.status === "new" || lead.status === "contacted") {
+    if (lead.status === "new" || lead.status === "contacted" || lead.status === "on_hold") {
       items.push({
         label: "Qualify",
         run: () =>
@@ -842,7 +1187,17 @@ function RowActions({
         ),
     });
 
+    if (lead.status !== "on_hold") {
+      items.push({
+        label: "Put on hold",
+        run: () =>
+          onAct(lead.id, `${who} is on hold`, () =>
+            api.setLeadStatus(lead.id, { status: "on_hold" as never }),
+          ),
+      });
+    }
     items.push({ label: "Mark lost…", run: () => onDialog({ kind: "lost", lead }), tone: "danger" });
+    items.push({ label: "No opportunity…", run: () => onDialog({ kind: "noOpp", lead }), tone: "danger" });
     items.push({
       label: "Archive as junk",
       tone: "danger",
@@ -856,7 +1211,7 @@ function RowActions({
             onAct(lead.id, `${who} archived`, () => api.archiveLead(lead.id, "Junk enquiry")),
         }),
     });
-  } else if (lead.status === "lost") {
+  } else if (lead.status === "lost" || lead.status === "no_opportunity") {
     items.push({
       label: "Reopen",
       run: () =>
@@ -897,6 +1252,7 @@ function CaptureLead({
   onDone: () => void;
 }) {
   const [form, setForm] = useState({
+    title: "",
     first_name: "",
     last_name: "",
     email: "",
@@ -904,8 +1260,16 @@ function CaptureLead({
     mobile: "",
     preferred_contact: "",
     best_time_to_call: "",
+    address: "",
     city: "",
+    state: "",
     postcode: "",
+    opp_street: "",
+    opp_city: "",
+    opp_state: "",
+    opp_zip: "",
+    tags: "",
+    external_ref: "",
     source: "website" as LeadSource,
     campaign: "",
     realtor_id: "",
@@ -968,6 +1332,8 @@ function CaptureLead({
       const body = Object.fromEntries(
         Object.entries(form).filter(([, v]) => v !== "" && v !== null),
       ) as Record<string, unknown>;
+      if (typeof body.tags === "string")
+        body.tags = (body.tags as string).split(",").map((t) => t.trim()).filter(Boolean);
       await api.createLead(body as never);
       toast.success(`${form.first_name} ${form.last_name} captured`);
       onDone();
@@ -979,12 +1345,15 @@ function CaptureLead({
   }
 
   return (
-    <Modal open title="Capture a lead" onClose={onClose}>
+    <Modal open title="New lead opportunity" onClose={onClose}>
       <form onSubmit={submit} className="max-h-[70vh] space-y-5 overflow-y-auto pr-1">
         <section className="space-y-4">
           <p className="text-[0.7rem] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-subtle)" }}>
             Who they are
           </p>
+          <Field label="Opportunity title" hint="e.g. ADU & Remodel — Gene residence. Defaults to the client's name.">
+            <input className="input" value={form.title} onChange={set("title")} aria-label="Opportunity title" />
+          </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="First name">
               <input className="input" value={form.first_name} onChange={set("first_name")} required />
@@ -1043,10 +1412,57 @@ function CaptureLead({
             <Field label="Best time to call">
               <input className="input" value={form.best_time_to_call} onChange={set("best_time_to_call")} placeholder="Evenings" />
             </Field>
-            <Field label="Town">
-              <input className="input" value={form.city} onChange={set("city")} />
+            <Field label="External reference">
+              <input className="input" value={form.external_ref} onChange={set("external_ref")} aria-label="External reference" />
             </Field>
           </div>
+          <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+            <Field label="Street (contact)">
+              <input className="input" value={form.address} onChange={set("address")} aria-label="Street" />
+            </Field>
+            <Field label="City">
+              <input className="input" value={form.city} onChange={set("city")} aria-label="City" />
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="State">
+              <select className="input" value={form.state} onChange={set("state")} aria-label="State">
+                <option value="">—</option>
+                {US_STATES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="ZIP code">
+              <input className="input" value={form.postcode} onChange={set("postcode")} inputMode="numeric" aria-label="ZIP code" />
+            </Field>
+          </div>
+          <details className="text-sm">
+            <summary className="cursor-pointer" style={{ color: "var(--brand)" }}>Project address is different</summary>
+            <div className="mt-3 grid gap-4 sm:grid-cols-2">
+              <Field label="Street (opportunity)">
+                <input className="input" value={form.opp_street} onChange={set("opp_street")} aria-label="Opportunity street" />
+              </Field>
+              <Field label="City (opportunity)">
+                <input className="input" value={form.opp_city} onChange={set("opp_city")} aria-label="Opportunity city" />
+              </Field>
+              <Field label="State (opportunity)">
+                <select className="input" value={form.opp_state} onChange={set("opp_state")} aria-label="Opportunity state">
+                  <option value="">—</option>
+                  {US_STATES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="ZIP (opportunity)">
+                <input className="input" value={form.opp_zip} onChange={set("opp_zip")} aria-label="Opportunity ZIP" />
+              </Field>
+            </div>
+          </details>
         </section>
 
         <section className="space-y-4">
@@ -1191,6 +1607,9 @@ function CaptureLead({
               <input type="date" className="input" value={form.next_follow_up} onChange={set("next_follow_up")} />
             </Field>
           </div>
+          <Field label="Tags" hint="Comma separated.">
+            <input className="input" value={form.tags} onChange={set("tags")} aria-label="Tags" placeholder="ADU, Spring 2027" />
+          </Field>
           <Field label="Notes">
             <textarea className="input" rows={2} value={form.notes} onChange={set("notes")} />
           </Field>
@@ -1221,7 +1640,7 @@ const TOUCHES: { type: ActivityType; label: string }[] = [
   { type: "note", label: "Note" },
 ];
 
-function LogTouch({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: () => void }) {
+function LogTouch({ lead, onClose, onDone }: { lead: LeadLike; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [type, setType] = useState<ActivityType>("call");
   const [outcome, setOutcome] = useState("reached");
@@ -1315,7 +1734,7 @@ const LOST_REASONS = [
   "Stopped responding",
 ];
 
-function MarkLost({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: () => void }) {
+function MarkLost({ lead, onClose, onDone }: { lead: LeadLike; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [reason, setReason] = useState(LOST_REASONS[0]);
   const [detail, setDetail] = useState("");
@@ -1379,7 +1798,7 @@ function MarkLost({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; 
 
 /* --------------------------------------------------------- schedule / assign */
 
-function SetFollowUp({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: () => void }) {
+function SetFollowUp({ lead, onClose, onDone }: { lead: LeadLike; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [when, setWhen] = useState("");
   const [note, setNote] = useState("");
@@ -1444,7 +1863,7 @@ function AssignMany({
   onClose,
   onDone,
 }: {
-  leads: Lead[];
+  leads: LeadLike[];
   staff: User[];
   onClose: () => void;
   onDone: () => void;

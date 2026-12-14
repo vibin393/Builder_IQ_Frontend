@@ -558,11 +558,32 @@ export type CancellationReason =
 export interface Job {
   id: string;
   job_number: string;
-  community_id: string;
-  lot_id: string;
-  plan_id: string;
+  /** All three are null on a custom/remodel job (no community plot). */
+  community_id: string | null;
+  lot_id: string | null;
+  plan_id: string | null;
   /** Which elevation of the plan - the same house in brick and in render. */
   elevation: string | null;
+
+  // A custom job's own identity (optional on a plot home).
+  name: string | null;
+  street: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  latitude: string | null;
+  longitude: string | null;
+  job_type_id: string | null;
+  job_type_name: string | null;
+  /** True when the job sits on no community plot. */
+  is_custom: boolean;
+  /** Name, else elevation, else "Home J00001". Show this rather than job_number. */
+  display_name: string;
+  /** The job's own address, else its plot's. */
+  display_address: string | null;
+  /** The job's coordinates, else its plot's - for the map. */
+  display_latitude: string | null;
+  display_longitude: string | null;
   status: JobStatus;
   superintendent_id: string | null;
 
@@ -617,7 +638,8 @@ export interface JobCycleTime {
   homes_measured: number;
   /** Null, not zero, when nothing has finished - zero would be a lie. */
   average_days: number | null;
-  by_community: { community_id: string; homes: number; average_days: number }[];
+  /** community_id null groups the custom jobs that sit on no community. */
+  by_community: { community_id: string | null; homes: number; average_days: number }[];
 }
 
 export type ContractStatus = "draft" | "out_for_signature" | "signed" | "cancelled";
@@ -640,7 +662,8 @@ export type SelectionStatus = "pending" | "confirmed" | "cancelled";
 export interface Selection {
   id: string;
   job_id: string;
-  option_id: string;
+  /** Null for an ad-hoc selection that isn't from the option catalog. */
+  option_id: string | null;
   status: SelectionStatus;
   quantity: number;
   price_at_selection: string;
@@ -668,7 +691,8 @@ export interface SelectionChoice {
 export interface SelectionSignoff {
   id: string;
   job_id: string;
-  option_id: string;
+  /** Null for an ad-hoc selection that isn't from the option catalog. */
+  option_id: string | null;
   option_name: string;
   option_category: string | null;
   status: SelectionStatus;
@@ -1179,14 +1203,18 @@ export interface PurchaseOrderSummary {
   by_status: Record<string, number>;
 }
 
-export type InvoiceStatus = "received" | "approved" | "paid" | "disputed" | "void";
+export type InvoiceStatus = "draft" | "received" | "approved" | "paid" | "disputed" | "void";
 
 export interface Invoice {
   id: string;
   invoice_number: string;
   job_id: string;
   vendor_id: string;
-  purchase_order_id: string;
+  /** null for a bill without a PO (pkg_finance PO-04). */
+  purchase_order_id: string | null;
+  title?: string | null;
+  submitted_via_portal?: boolean;
+  lien_waiver_submitted_on?: string | null;
   status: InvoiceStatus;
   invoice_date: string | null;
   due_date: string | null;
@@ -1294,6 +1322,14 @@ export interface JobTask {
   /** Why the trade cannot start. A schedule that cannot say why it stopped is
    * one nobody trusts. */
   blocked_reason: string | null;
+  /** pkg_schedule (SCH-03/04/07). */
+  progress_pct?: number;
+  color?: string | null;
+  phase_id?: string | null;
+  visible_to_subs?: boolean;
+  visible_to_client?: boolean;
+  baseline_start?: string | null;
+  baseline_finish?: string | null;
 
   days_late: number;
   is_overdue: boolean;
@@ -1810,6 +1846,8 @@ export interface SalesPipeline {
 export interface JobMarginRow {
   job_id: string;
   job_number: string;
+  /** Custom job name, else the plot home's elevation label, else "Home J00001". */
+  display_name?: string;
   status: JobStatus;
   revenue: string;
   budget: string;
@@ -1901,6 +1939,8 @@ export interface DocumentRecord {
   plan_id: string | null;
   vendor_id: string | null;
   lead_id: string | null;
+  /** Photo/video folder this file is filed under, or null if unfiled. */
+  folder_id?: string | null;
   uploaded_by_id: string | null;
   notes: string | null;
   created_at: string;
@@ -1908,6 +1948,33 @@ export interface DocumentRecord {
   is_expired: boolean;
   is_expiring: boolean;
   days_to_expiry: number | null;
+}
+
+/* ------------------------------------------------- photos & videos */
+
+export type MediaKind = "photo" | "video" | "document";
+
+/** A BuilderTrend-style photo/video folder: per home (or company-wide), nestable. */
+export interface MediaFolder {
+  id: string;
+  name: string;
+  kind: MediaKind;
+  job_id: string | null;
+  parent_id: string | null;
+  /** The hammer: trades/subs may see it. */
+  visible_to_subs: boolean;
+  /** The house: the homeowner/client may see it. */
+  visible_to_owner: boolean;
+  created_at: string;
+  file_count: number;
+  folder_count: number;
+  /** Most recent file in the folder, used as the card's cover image. */
+  cover_id: string | null;
+}
+
+export interface MediaFolderDetail extends MediaFolder {
+  /** Root → this folder, for the breadcrumb. */
+  path: { id: string; name: string }[];
 }
 
 export interface DocumentSummary {
@@ -2599,6 +2666,9 @@ export interface HomeownerHome {
   homes: {
     job_id: string;
     job_number: string;
+    /** The job's name (custom jobs) or "Home J00001", and its address. */
+    display_name?: string;
+    display_address?: string | null;
     status: JobStatus;
     projected_completion: string | null;
     closing_date: string | null;

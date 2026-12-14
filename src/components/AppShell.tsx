@@ -18,8 +18,17 @@ import { Icons, type IconName } from "@/components/icons";
 import { Logo } from "@/components/Logo";
 import { Preloader } from "@/components/Preloader";
 import { ProfileButton } from "@/components/Profile";
-import { api, tokenStore } from "@/lib/api";
+import { GlobalSearch } from "@/components/pkg/pkg_jobs/GlobalSearch";
+import { QuickCreate } from "@/components/pkg/pkg_jobs/QuickCreate";
+import { NotificationBell } from "@/components/pkg/pkg_platform/NotificationBell";
+import { moduleForHref } from "@/components/pkg/pkg_platform/usePermissions";
+import { ApiError, api, tokenStore, serverLogout } from "@/lib/api";
+import { platformApi } from "@/lib/pkg/pkg_platform";
+import { canSeeFinancials, FINANCE_NAV_ROLES } from "@/lib/roles";
 import type { User } from "@/types/api";
+import type { MyPermissions } from "@/types/pkg/pkg_platform";
+
+const pathOf = (href: string) => href.split("?")[0];
 
 /* ------------------------------------------------------------------ auth */
 
@@ -69,14 +78,29 @@ const NAV: NavGroup[] = [
         roles: ["owner", "admin", "executive", "sales"] },
       { href: "/sales", label: "Sales desk", icon: "salesDesk",
         roles: ["owner", "admin", "executive", "sales"] },
+      { href: "/sales-desk", label: "Pricing, SPECs & NSOs", icon: "salesDesk",
+        roles: ["owner", "admin", "executive", "sales"] },
       { href: "/jobs", label: "Homes", icon: "homes" },
+      { href: "/templates", label: "Job templates", icon: "grid", roles: ["owner", "admin", "executive"] },
       { href: "/map", label: "Map", icon: "map" },
       { href: "/appointments", label: "Design studio", icon: "design",
         roles: ["owner", "admin", "executive", "sales"] },
       { href: "/signoff", label: "Selection signoff", icon: "signoff" },
+      { href: "/leads?view=activities", label: "Lead activities", icon: "leads",
+        roles: ["owner", "admin", "executive", "sales"] },
+      { href: "/leads?view=calendar", label: "Activity calendar", icon: "schedule",
+        roles: ["owner", "admin", "executive", "sales"] },
+      { href: "/leads/contacts", label: "Client contacts", icon: "directory",
+        roles: ["owner", "admin", "executive", "sales"] },
+      { href: "/leads/forms", label: "Website forms", icon: "documents",
+        roles: ["owner", "admin", "sales"] },
+      { href: "/sales?tab=settings", label: "Sales settings", icon: "options",
+        roles: ["owner", "admin", "sales"] },
       { href: "/proposals", label: "Lead proposals", icon: "proposals",
         roles: ["owner", "admin", "executive", "sales"] },
       { href: "/campaigns", label: "Campaigns", icon: "campaigns",
+        roles: ["owner", "admin", "executive", "sales"] },
+      { href: "/marketing", label: "Email marketing", icon: "campaigns",
         roles: ["owner", "admin", "executive", "sales"] },
       { href: "/labels", label: "Labels", icon: "labels" },
     ],
@@ -85,6 +109,8 @@ const NAV: NavGroup[] = [
     heading: "Construction",
     items: [
       { href: "/schedule", label: "Schedule", icon: "schedule", badge: "overdueTasks" },
+      { href: "/schedule-cpm", label: "Critical path", icon: "schedule" },
+      { href: "/tasks", label: "Tasks", icon: "list" },
       { href: "/field", label: "Field ops", icon: "field" },
       { href: "/updates", label: "Activity & updates", icon: "updates" },
       { href: "/safety", label: "Safety & quality", icon: "safety", badge: "openObservations" },
@@ -100,6 +126,7 @@ const NAV: NavGroup[] = [
     items: [
       { href: "/messages", label: "Messages", icon: "messages" },
       { href: "/comments", label: "Comments", icon: "comments" },
+      { href: "/change-orders", label: "Change orders", icon: "signoff", roles: FINANCE_NAV_ROLES },
       { href: "/rfis", label: "RFIs", icon: "rfis", badge: "openRFIs" },
       { href: "/submittals", label: "Submittals", icon: "submittals", badge: "awaitingSubmittals" },
       { href: "/drawings", label: "Drawings & specs", icon: "drawings" },
@@ -113,15 +140,37 @@ const NAV: NavGroup[] = [
   {
     heading: "Purchasing",
     items: [
-      { href: "/estimates", label: "Estimates", icon: "estimates" },
+      { href: "/estimates", label: "Estimates", icon: "estimates", roles: FINANCE_NAV_ROLES },
+      { href: "/estimates/catalog", label: "Cost catalog", icon: "options",
+        roles: ["owner", "admin", "executive", "sales", "purchasing", "accounting"] },
       { href: "/bidding", label: "Bidding", icon: "bidding", badge: "overdueBids" },
+      { href: "/trade-contracts", label: "Trade contracts", icon: "bidding", roles: FINANCE_NAV_ROLES },
       { href: "/compliance", label: "Trade compliance", icon: "compliance", badge: "expiringCompliance" },
-      { href: "/purchase-orders", label: "Purchase orders", icon: "purchaseOrders", badge: "draftPOs" },
-      { href: "/invoices", label: "Bills", icon: "invoices", badge: "awaitingInvoices" },
-      { href: "/cost-inbox", label: "Cost inbox", icon: "costInbox" },
-      { href: "/client-invoices", label: "Client invoices", icon: "clientInvoices" },
+      { href: "/purchase-orders", label: "Purchase orders", icon: "purchaseOrders", badge: "draftPOs",
+        roles: FINANCE_NAV_ROLES },
+      { href: "/invoices", label: "Bills", icon: "invoices", badge: "awaitingInvoices",
+        roles: FINANCE_NAV_ROLES },
+      { href: "/cost-inbox", label: "Cost inbox", icon: "costInbox", roles: FINANCE_NAV_ROLES },
+      { href: "/client-invoices", label: "Client invoices", icon: "clientInvoices",
+        roles: FINANCE_NAV_ROLES },
       { href: "/accounting", label: "Accounting", icon: "accounting",
         roles: ["owner", "admin", "executive", "accounting"] },
+      { href: "/trade-contracts/accounting", label: "PO export", icon: "accounting", roles: FINANCE_NAV_ROLES },
+      { href: "/accounting/taxes", label: "Taxes & payments", icon: "accounting",
+        roles: ["owner", "admin", "accounting", "purchasing"] },
+    ],
+  },
+  {
+    heading: "Reports",
+    items: [
+      { href: "/reports-plus", label: "Report catalogue", icon: "reports" },
+      { href: "/reports/daily-logs", label: "Daily log reports", icon: "reports" },
+      { href: "/reports/hours", label: "Hours worked", icon: "clock" },
+      { href: "/reports/schedule", label: "Schedule reports", icon: "schedule" },
+      { href: "/reports/change-orders", label: "Change order profit", icon: "reports",
+        roles: FINANCE_NAV_ROLES },
+      { href: "/reports/leads", label: "Lead reports", icon: "leads",
+        roles: ["owner", "admin", "executive", "sales"] },
     ],
   },
   {
@@ -135,7 +184,16 @@ const NAV: NavGroup[] = [
       { href: "/scorecard", label: "Trade scorecard", icon: "scorecard" },
       { href: "/cost-codes", label: "Cost codes", icon: "costCodes" },
       { href: "/land", label: "Land development", icon: "land" },
+      { href: "/budgets", label: "Community budgets", icon: "estimates", roles: FINANCE_NAV_ROLES },
+      { href: "/proformas", label: "Pro formas", icon: "land", roles: FINANCE_NAV_ROLES },
+      { href: "/plan-budgets", label: "Plan budgets", icon: "estimates", roles: FINANCE_NAV_ROLES },
+      { href: "/company-setup", label: "Company setup", icon: "options", roles: ["owner", "admin"] },
       { href: "/settings/users", label: "Users", icon: "users" },
+      { href: "/settings/roles", label: "Roles", icon: "users", roles: ["owner", "admin"] },
+      { href: "/admin-tools", label: "Admin tools", icon: "users", roles: ["owner", "admin"] },
+      { href: "/settings/company", label: "Company info", icon: "house", roles: ["owner", "admin"] },
+      { href: "/settings/jobs", label: "Job settings", icon: "homes", roles: ["owner", "admin"] },
+      { href: "/settings", label: "Settings", icon: "options" },
     ],
   },
 ];
@@ -148,6 +206,15 @@ const HOMEOWNER_NAV: NavGroup[] = [
       { href: "/my-home/selections", label: "My selections", icon: "design" },
       { href: "/my-home/invoices", label: "My invoices", icon: "invoices" },
       { href: "/my-home/updates", label: "Updates", icon: "campaigns" },
+      { href: "/my-home/schedule", label: "Schedule", icon: "schedule" },
+      { href: "/my-home/daily-logs", label: "Daily logs", icon: "field" },
+      { href: "/my-home/change-orders", label: "Change orders", icon: "signoff" },
+      { href: "/my-home/photos", label: "Photos", icon: "photos" },
+      { href: "/my-home/videos", label: "Videos", icon: "videos" },
+      { href: "/my-home/documents", label: "Documents", icon: "documents" },
+      { href: "/my-home/messages", label: "Messages", icon: "messages" },
+      { href: "/my-home/surveys", label: "Surveys", icon: "surveys" },
+      { href: "/my-home/warranty", label: "Warranty", icon: "warranty" },
     ],
   },
 ];
@@ -174,6 +241,11 @@ const TRADE_NAV: NavGroup[] = [
       { href: "/portal/purchase-orders", label: "Purchase orders", icon: "purchaseOrders" },
       { href: "/portal/schedule", label: "Schedule", icon: "schedule" },
       { href: "/portal/service-orders", label: "Service orders", icon: "warranty" },
+      { href: "/portal/bids", label: "Bid requests", icon: "bidding" },
+      { href: "/portal/daily-logs", label: "Daily logs", icon: "field" },
+      { href: "/portal/files", label: "Files", icon: "documents" },
+      { href: "/portal/rfis", label: "RFIs", icon: "rfis" },
+      { href: "/portal/messages", label: "Messages", icon: "messages" },
     ],
   },
 ];
@@ -245,34 +317,51 @@ export function AppShell({ children }: { children: ReactNode }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const { theme, cycle } = useTheme();
 
+  const [unreachable, setUnreachable] = useState(false);
+
   useEffect(() => {
     if (!tokenStore.access) {
       router.replace("/login");
       return;
     }
-    api
-      .me()
-      .then((u) => {
-        setUser(u);
-        setChecked(true);
-      })
-      .catch(() => {
-        tokenStore.clear();
-        router.replace("/login");
-      });
+    let cancelled = false;
+    let attempt = 0;
+    const load = () => {
+      api
+        .me()
+        .then((u) => {
+          if (cancelled) return;
+          setUser(u);
+          setChecked(true);
+          setUnreachable(false);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          // Only a genuine auth failure ends the session. A dropped connection, or a
+          // request aborted because the user navigated away mid-load, used to land
+          // here too and wipe the token — silently logging people out.
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            tokenStore.clear();
+            router.replace("/login");
+            return;
+          }
+          attempt += 1;
+          if (attempt <= 3) window.setTimeout(load, 1200 * attempt);
+          else setUnreachable(true);
+        });
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   useEffect(() => setMobileOpen(false), [pathname]);
 
-  // Ctrl/Cmd+K focuses the menu filter, and Ctrl/Cmd+B folds the rail.
+  // Ctrl/Cmd+B folds the rail. (Ctrl/Cmd+K belongs to the header's record search.)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCollapsed(false);
-        window.setTimeout(() => searchRef.current?.focus(), 60);
-      }
       if (mod && e.key.toLowerCase() === "b") {
         e.preventDefault();
         setCollapsed((c) => !c);
@@ -294,10 +383,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isStaff) return;
     let cancelled = false;
+    // Superintendent and warranty are staff but cannot read financials (the
+    // backend 403s them). Skip those calls entirely so no page fires a request
+    // it knows will be refused, which is what used to litter the console.
+    const canFin = canSeeFinancials(user?.role);
     void Promise.all([
       api.dashboard().catch(() => null),
-      api.listPurchaseOrders({ status: "draft" }).catch(() => []),
-      api.listInvoices({ status: "received" }).catch(() => []),
+      (canFin ? api.listPurchaseOrders({ status: "draft" }) : Promise.resolve([])).catch(() => []),
+      (canFin ? api.listInvoices({ status: "received" }) : Promise.resolve([])).catch(() => []),
       api.listRFIs({ status: "open" }).catch(() => []),
       api.expiringCompliance(30).catch(() => []),
       // One counted query rather than pulling every open observation down to
@@ -331,17 +424,62 @@ export function AppShell({ children }: { children: ReactNode }) {
     // Refreshes on navigation, which is close enough without polling.
   }, [isStaff, pathname]);
 
+  // Custom-role module access (staff) and client-portal module switches (homeowner).
+  // Until loaded everything shows; the server enforces access either way.
+  const [perms, setPerms] = useState<MyPermissions | null>(null);
+  const [portalPerms, setPortalPerms] = useState<Record<string, boolean> | null>(null);
+  useEffect(() => {
+    if (!user) return;
+    let live = true;
+    if (isStaff)
+      platformApi.myPermissions().then((d) => live && setPerms(d)).catch(() => {});
+    if (isHomeowner)
+      platformApi
+        .homeownerPermissions()
+        .then((d) => live && setPortalPerms(d.modules))
+        .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [user, isStaff, isHomeowner]);
+
   const groups = useMemo(() => {
     if (isTrade) return TRADE_NAV;
-    if (isHomeowner) return HOMEOWNER_NAV;
+    if (isHomeowner) {
+      if (!portalPerms) return HOMEOWNER_NAV;
+      return HOMEOWNER_NAV.map((g) => ({
+        ...g,
+        items: g.items.filter((i) => {
+          const seg = pathOf(i.href).split("/")[2];
+          return !seg || portalPerms[seg.replace(/-/g, "_")] !== false;
+        }),
+      }));
+    }
     if (isArchitect) return ARCHITECT_NAV;
     // Hide what this role cannot use, so nobody clicks into a 403.
     const role = user?.role ?? "";
     return NAV.map((g) => ({
       ...g,
-      items: g.items.filter((i) => !i.roles || i.roles.includes(role)),
+      items: g.items.filter((i) => {
+        if (i.roles && !i.roles.includes(role)) return false;
+        const m = perms ? moduleForHref(pathOf(i.href)) : null;
+        return !m || (perms?.modules[m] ?? "edit") !== "none";
+      }),
     })).filter((g) => g.items.length > 0);
-  }, [isTrade, isHomeowner, isArchitect, user?.role]);
+  }, [isTrade, isHomeowner, isArchitect, user?.role, perms, portalPerms]);
+
+  // The most specific nav entry wins, so /estimates/catalog doesn't also light up
+  // Estimates and /settings/users doesn't light up Settings.
+  const activeHref = useMemo(() => {
+    let best = "";
+    for (const i of groups.flatMap((g) => g.items)) {
+      const p = pathOf(i.href);
+      if (i.href !== p) continue; // query-string entries are views of a page, not pages
+      const hit = pathname === p || (p !== "/portal" && p !== "/my-home" && pathname.startsWith(`${p}/`));
+      if (hit && p.length > best.length) best = p;
+    }
+    return best;
+  }, [groups, pathname]);
 
   const homeHref = isTrade
     ? "/portal"
@@ -359,20 +497,31 @@ export function AppShell({ children }: { children: ReactNode }) {
       .filter((g) => g.items.length > 0);
   }, [groups, query]);
 
-  const currentLabel = useMemo(() => {
-    const all = groups.flatMap((g) => g.items);
+  const currentLabel = useMemo(
+    () => groups.flatMap((g) => g.items).find((i) => i.href === activeHref)?.label ?? "",
+    [groups, activeHref],
+  );
+
+  if (unreachable && !user) {
     return (
-      all.find((i) => pathname === i.href)?.label ??
-      all.find((i) => pathname.startsWith(`${i.href}/`))?.label ??
-      ""
+      <main className="flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-base font-semibold">Can&apos;t reach BuilderIQ right now</p>
+        <p className="max-w-sm text-sm" style={{ color: "var(--fg-muted)" }}>
+          Check your connection. You&apos;re still signed in.
+        </p>
+        <button className="btn btn-primary" onClick={() => window.location.reload()}>
+          Try again
+        </button>
+      </main>
     );
-  }, [groups, pathname]);
+  }
 
   if (!checked || !user) {
     return <Preloader label="Preparing your workspace" />;
   }
 
   function signOut() {
+    serverLogout();
     tokenStore.clear();
     router.replace("/login");
   }
@@ -396,7 +545,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-label="Main navigation"
         >
           <div className="sidebar-head">
-            <Link href={homeHref} className="brand-link" title="Titan CR Inc">
+            <Link href={homeHref} className="brand-link" title="BuilderIQ">
               <Logo
                 size={50}
                 showText
@@ -451,9 +600,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button className="icon-btn" onClick={() => setQuery("")} aria-label="Clear filter">
                   <Icons.close size={13} />
                 </button>
-              ) : (
-                <kbd className="kbd">⌘K</kbd>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -488,9 +635,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className={`nav-items ${folded ? "is-folded" : ""}`}>
                     <div className="nav-items-inner">
                       {group.items.map((item, ii) => {
-                      const active =
-                        pathname === item.href ||
-                        (item.href !== "/portal" && pathname.startsWith(`${item.href}/`));
+                      const active = item.href === activeHref;
                       const Icon = Icons[item.icon];
                       const count = item.badge ? counts[item.badge] : undefined;
 
@@ -550,7 +695,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <ol className="flex items-center gap-1.5 text-sm">
                 <li>
                   <Link href={homeHref} className="crumb-root">
-                    Titan CR Inc
+                    BuilderIQ
                   </Link>
                 </li>
                 {currentLabel && (
@@ -563,6 +708,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 )}
               </ol>
             </nav>
+
+            <GlobalSearch className="hidden w-72 md:block" onNavigate={() => setMobileOpen(false)} />
+            <QuickCreate jobId={pathname.match(/^\/jobs\/([0-9a-f-]{36})/)?.[1]} />
+            <NotificationBell />
 
             <GuideToggle />
 

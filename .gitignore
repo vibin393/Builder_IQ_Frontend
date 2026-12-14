@@ -32,3 +32,6 @@ Thumbs.db
 
 # Excluded from GitHub/SonarQube push (kept locally for builds)
 Dockerfile
+
+# Client source files from Buildtopia (product mix / budgets) - never push, public repo
+Fw__BuildTopia/

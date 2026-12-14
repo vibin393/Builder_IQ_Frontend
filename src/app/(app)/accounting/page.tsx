@@ -68,28 +68,31 @@ export default function AccountingPage() {
     <>
       <PageHeader
         title="Accounting"
-        subtitle="Job cost goes to the ledger as balanced journals in numbered batches. Every invoice, payment and retention release is sent exactly once â€” re-downloading a batch is safe, and nothing already exported is offered again."
+        subtitle="Job cost goes to the ledger as balanced journals in numbered batches. Every invoice, payment and retention release is sent exactly once — re-downloading a batch is safe, and nothing already exported is offered again."
         action={
-          <Button variant="ghost" icon="vendors" onClick={supplierMaster}>
-            Supplier master
-          </Button>
+          <>
+            <a className="btn btn-ghost" href="/accounting/taxes">Taxes &amp; payments</a>
+            <Button variant="ghost" icon="vendors" onClick={supplierMaster}>
+              Supplier master
+            </Button>
+          </>
         }
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
           label="Ready for the ledger"
-          value={s ? readyCount : "â€”"}
+          value={s ? readyCount : "—"}
           tone={readyCount ? "warn" : "ok"}
           hint={
             s
-              ? `${s.ready.invoices.count} invoices Â· ${s.ready.payments.count} payments Â· ${s.ready.retention.count} releases`
+              ? `${s.ready.invoices.count} invoices · ${s.ready.payments.count} payments · ${s.ready.retention.count} releases`
               : undefined
           }
         />
         <StatTile
           label="Exported, not posted"
-          value={s?.unposted_batches ?? "â€”"}
+          value={s?.unposted_batches ?? "—"}
           tone={s?.unposted_batches ? "warn" : "ok"}
           hint={s?.last_export_on ? `Last export ${day(s.last_export_on)}` : "Nothing exported yet"}
         />
@@ -101,7 +104,7 @@ export default function AccountingPage() {
         <StatTile
           label="Open commitments"
           value={<AnimatedNumber value={Number(s?.open_commitments ?? 0)} format={(v) => money(v)} />}
-          hint="Committed on POs, not yet invoiced â€” not in the ledger"
+          hint="Committed on POs, not yet invoiced — not in the ledger"
         />
         <StatTile
           label="CIS this tax month"
@@ -110,7 +113,7 @@ export default function AccountingPage() {
         />
         <StatTile
           label="Unmapped cost codes"
-          value={s?.unmapped_cost_codes ?? "â€”"}
+          value={s?.unmapped_cost_codes ?? "—"}
           tone={s?.unmapped_cost_codes ? "warn" : "ok"}
           hint="Posting to the default cost account"
         />
@@ -182,7 +185,7 @@ function QueueTab({
     setError(null);
     try {
       const batch = await api.createExportBatch({ kind, through_date: through, notes: notes || undefined });
-      toast.success(`${batch.batch_number} exported`, `${batch.item_count} ${kind} Â· ${money(batch.total, 2)}`);
+      toast.success(`${batch.batch_number} exported`, `${batch.item_count} ${kind} · ${money(batch.total, 2)}`);
       setNotes("");
       queue.reload();
       onExported();
@@ -240,10 +243,10 @@ function QueueTab({
         q && (
           <>
             <Card
-              title={`${q.items.length} ready Â· ${money(
+              title={`${q.items.length} ready · ${money(
                 q.items.reduce((t, i) => t + Number(i.amount), 0),
                 2,
-              )}${warned ? ` Â· ${warned} with warnings` : ""}`}
+              )}${warned ? ` · ${warned} with warnings` : ""}`}
               padded={false}
             >
               <DataTable
@@ -261,12 +264,12 @@ function QueueTab({
                   <tr key={i.invoice_id}>
                     <td className="font-medium">{i.document}</td>
                     <td>
-                      {i.supplier_name ?? "â€”"}
+                      {i.supplier_name ?? "—"}
                       <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
                         {i.supplier_code}
                       </div>
                     </td>
-                    <td>{i.job_number ?? "â€”"}</td>
+                    <td>{i.job_number ?? "—"}</td>
                     <td className="text-sm">{day(i.event_date)}</td>
                     <td>
                       {i.warnings.length ? (
@@ -293,7 +296,7 @@ function QueueTab({
                 padded={false}
                 action={
                   <Badge tone={q.balanced ? "ok" : "danger"}>
-                    {q.balanced ? `Balanced Â· ${money(q.debits, 2)}` : `Out by ${money(Number(q.debits) - Number(q.credits), 2)}`}
+                    {q.balanced ? `Balanced · ${money(q.debits, 2)}` : `Out by ${money(Number(q.debits) - Number(q.credits), 2)}`}
                   </Badge>
                 }
               >
@@ -305,12 +308,12 @@ function QueueTab({
               <Card>
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="min-w-[16rem] flex-1">
-                    <Field label="Batch note" hint="Optional â€” e.g. which month-end run this is.">
+                    <Field label="Batch note" hint="Optional — e.g. which month-end run this is.">
                       <input className="input" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} />
                     </Field>
                   </div>
                   <Button variant="primary" icon="accounting" disabled={busy || !q.balanced} onClick={create}>
-                    {busy ? "Exportingâ€¦" : `Export ${q.items.length} ${kind} as a batch`}
+                    {busy ? "Exporting…" : `Export ${q.items.length} ${kind} as a batch`}
                   </Button>
                 </div>
                 {error && (
@@ -448,7 +451,7 @@ function BatchesTab({ onChange }: { onChange: () => void }) {
                     {b.batch_number}
                   </button>
                   <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-                    {day(b.created_at)} Â· through {day(b.through_date)}
+                    {day(b.created_at)} · through {day(b.through_date)}
                   </div>
                   {b.notes && (
                     <div className="text-xs" style={{ color: "var(--fg-muted)" }}>
@@ -476,7 +479,7 @@ function BatchesTab({ onChange }: { onChange: () => void }) {
                 <td className="num">{money(b.total, 2)}</td>
                 <td className="num">
                   {b.download_count > 1 ? (
-                    <span title="Downloaded more than once â€” check it was not imported twice" style={{ color: "var(--warn)" }}>
+                    <span title="Downloaded more than once — check it was not imported twice" style={{ color: "var(--warn)" }}>
                       {b.download_count}Ã—
                     </span>
                   ) : (
@@ -497,8 +500,8 @@ function BatchesTab({ onChange }: { onChange: () => void }) {
                           Mark posted
                         </Button>
                         <Menu
-                          label="â‹¯"
-                          items={[{ label: "Void batchâ€¦", tone: "danger", run: () => setPrompt({ kind: "void", batch: b }) }]}
+                          label="⋯"
+                          items={[{ label: "Void batch…", tone: "danger", run: () => setPrompt({ kind: "void", batch: b }) }]}
                         />
                       </>
                     )}
@@ -531,7 +534,7 @@ function BatchDetailModal({ id, onClose }: { id: string; onClose: () => void }) 
   const batch = useAsync(() => api.getExportBatch(id), [id]);
   const b = batch.data;
   return (
-    <Modal open title={b ? `${b.batch_number} Â· ${b.kind}` : "Batch"} onClose={onClose}>
+    <Modal open title={b ? `${b.batch_number} · ${b.kind}` : "Batch"} onClose={onClose}>
       {batch.loading || !b ? (
         <Loading />
       ) : b.status === "void" ? (
@@ -572,7 +575,7 @@ function BatchDecision({
         onDone(`${batch.batch_number} marked as posted`);
       } else {
         await api.voidExportBatch(batch.id, text.trim());
-        onDone(`${batch.batch_number} voided â€” its items are back in the queue`);
+        onDone(`${batch.batch_number} voided — its items are back in the queue`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "That did not go through");
@@ -586,7 +589,7 @@ function BatchDecision({
       <form onSubmit={submit} className="space-y-4">
         <p className="text-sm" style={{ color: "var(--fg-muted)" }}>
           {posting
-            ? "Only once the import has succeeded. A posted batch cannot be voided here â€” a mistake is corrected with a reversing journal in the ledger."
+            ? "Only once the import has succeeded. A posted batch cannot be voided here — a mistake is corrected with a reversing journal in the ledger."
             : "Only for a batch that was never imported. Its items return to the queue and will go out in the next batch."}
         </p>
         <Field
@@ -609,7 +612,7 @@ function BatchDecision({
             Cancel
           </button>
           <Button type="submit" variant={posting ? "primary" : "danger"} disabled={busy}>
-            {busy ? "Savingâ€¦" : posting ? "Mark posted" : "Void batch"}
+            {busy ? "Saving…" : posting ? "Mark posted" : "Void batch"}
           </Button>
         </div>
       </form>
@@ -651,7 +654,7 @@ function MappingTab({ onChange }: { onChange: () => void }) {
 
   return (
     <Card
-      title="Cost code â†’ nominal code"
+      title="Cost code → nominal code"
       padded={false}
       action={
         <div className="flex items-center gap-2">
@@ -660,7 +663,7 @@ function MappingTab({ onChange }: { onChange: () => void }) {
             <option value="unmapped">Unmapped only</option>
           </select>
           <Button variant="primary" size="sm" disabled={!changed.length || busy} onClick={save}>
-            {busy ? "Savingâ€¦" : `Save${changed.length ? ` ${changed.length}` : ""}`}
+            {busy ? "Saving…" : `Save${changed.length ? ` ${changed.length}` : ""}`}
           </Button>
         </div>
       }
@@ -668,7 +671,7 @@ function MappingTab({ onChange }: { onChange: () => void }) {
       <p className="px-5 pt-4 text-sm" style={{ color: "var(--fg-muted)" }}>
         Each cost code posts to its own nominal in the ledger, so the accounts analyse cost the way the jobs do. A code
         left blank posts to the default cost account
-        {settings.data ? ` (${settings.data.cost_account})` : ""} â€” still balanced, but lumped together.
+        {settings.data ? ` (${settings.data.cost_account})` : ""} — still balanced, but lumped together.
       </p>
       {mapping.loading ? (
         <Loading />
@@ -694,7 +697,7 @@ function MappingTab({ onChange }: { onChange: () => void }) {
                     </span>
                   )}
                 </td>
-                <td style={{ color: "var(--fg-muted)" }}>{m.division ?? "â€”"}</td>
+                <td style={{ color: "var(--fg-muted)" }}>{m.division ?? "—"}</td>
                 <td>
                   <input
                     className="input tnum"
@@ -734,13 +737,13 @@ function CISTab() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="ghost" size="sm" onClick={() => setPeriod(shiftMonth(period, -1))}>
-          â† Previous
+          ← Previous
         </Button>
         <strong className="text-sm">
-          {r ? `Tax month ${day(r.period_start)} â€“ ${day(r.period_end)}` : "â€¦"}
+          {r ? `Tax month ${day(r.period_start)} – ${day(r.period_end)}` : "…"}
         </strong>
         <Button variant="ghost" size="sm" disabled={!!isCurrent} onClick={() => setPeriod(shiftMonth(period, 1))}>
-          Next â†’
+          Next →
         </Button>
         {r && (
           <Badge tone={new Date(r.due_date) < new Date(today()) ? "neutral" : "warn"}>
@@ -775,7 +778,7 @@ function CISTab() {
                 <td>
                   <div className="font-medium">{x.supplier_name}</div>
                   <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-                    {x.supplier_code} Â· {x.payments} payment{x.payments === 1 ? "" : "s"}
+                    {x.supplier_code} · {x.payments} payment{x.payments === 1 ? "" : "s"}
                   </div>
                   {x.problems.map((p) => (
                     <div key={p} className="text-xs" style={{ color: "var(--danger)" }}>
@@ -783,7 +786,7 @@ function CISTab() {
                     </div>
                   ))}
                 </td>
-                <td className="tnum">{x.utr ?? "â€”"}</td>
+                <td className="tnum">{x.utr ?? "—"}</td>
                 <td>
                   {x.cis_status ? <Badge tone="neutral">{x.cis_status}</Badge> : <Badge tone="warn">not verified</Badge>}
                 </td>
@@ -889,7 +892,7 @@ function SettingsTab({ onChange }: { onChange: () => void }) {
         {error && <ErrorNote message={error} />}
         <div className="flex justify-end">
           <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? "Savingâ€¦" : "Save settings"}
+            {busy ? "Saving…" : "Save settings"}
           </Button>
         </div>
       </div>

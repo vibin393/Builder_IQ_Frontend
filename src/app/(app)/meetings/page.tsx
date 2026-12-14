@@ -18,8 +18,10 @@ import {
   day,
   titleCase,
 } from "@/components/ui";
+import { useUser } from "@/components/AppShell";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { canReadOperational } from "@/lib/roles";
 import type { Correspondence, Meeting, MeetingItem, MeetingType } from "@/types/api";
 
 const TABS = ["Meetings", "Correspondence"] as const;
@@ -44,15 +46,32 @@ function typeLabel(t: string) {
 }
 
 export default function MeetingsPage() {
-  const summary = useAsync(() => api.meetingsSummary(), []);
+  // The external architect reads meetings but not jobs/vendors/summary.
+  const canOps = canReadOperational(useUser()?.role);
+  const summary = useAsync(
+    () =>
+      canOps
+        ? api.meetingsSummary()
+        : Promise.resolve(null as unknown as Awaited<ReturnType<typeof api.meetingsSummary>>),
+    [canOps],
+  );
   const meetings = useAsync(() => api.listMeetings(), []);
   const [awaitingOnly, setAwaitingOnly] = useState(false);
   const correspondence = useAsync(
-    () => api.listCorrespondence({ awaiting_only: awaitingOnly || undefined }),
-    [awaitingOnly],
+    () =>
+      canOps
+        ? api.listCorrespondence({ awaiting_only: awaitingOnly || undefined })
+        : Promise.resolve([] as Awaited<ReturnType<typeof api.listCorrespondence>>),
+    [awaitingOnly, canOps],
   );
-  const jobs = useAsync(() => api.jobOptions(), []);
-  const vendors = useAsync(() => api.listVendors(), []);
+  const jobs = useAsync(
+    () => (canOps ? api.jobOptions() : Promise.resolve([] as Awaited<ReturnType<typeof api.jobOptions>>)),
+    [canOps],
+  );
+  const vendors = useAsync(
+    () => (canOps ? api.listVendors() : Promise.resolve([] as Awaited<ReturnType<typeof api.listVendors>>)),
+    [canOps],
+  );
 
   const [tab, setTab] = useState<Tab>("Meetings");
   const [newMeeting, setNewMeeting] = useState(false);

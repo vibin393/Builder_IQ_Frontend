@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { BilledBar } from "@/components/BilledBar";
 import { Button } from "@/components/Button";
 import { AnimatedNumber } from "@/components/feedback";
 import { useIssuePurchaseOrder } from "@/components/IssuePurchaseOrder";
+import { NewVariancePO } from "@/components/pkg/pkg_finance/PurchaseOrderParts";
+import { ExportButton } from "@/components/shared/ExportButton";
 import {
   Badge,
   Card,
@@ -24,6 +27,8 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { fin } from "@/lib/pkg/pkg_finance";
+import type { PORow } from "@/types/pkg/pkg_finance";
 
 const STATUSES = ["", "draft", "issued", "acknowledged", "complete", "void"];
 
@@ -47,6 +52,11 @@ export default function PurchaseOrdersPage() {
   const vendors = useAsync(() => api.listVendors(), []);
   const jobs = useAsync(() => api.jobOptions(), []);
   const [newOpen, setNewOpen] = useState(false);
+  const [varianceOpen, setVarianceOpen] = useState(false);
+  const router = useRouter();
+  // Title / variance / schedule-link columns (pkg_finance PO-02/03, SCH-09).
+  const extra = useAsync(() => fin.poRows().catch(() => [] as PORow[]), [pos.data]);
+  const ext = byId(extra.data);
 
   const reloadAll = () => {
     pos.reload();
@@ -65,9 +75,22 @@ export default function PurchaseOrdersPage() {
         title="Purchase orders"
         subtitle="Issuing a PO is the moment money becomes committed. Drafts are not commitments. A trade that is not cleared, or a PO that breaks the budget, is refused — and any override is written onto the PO with the reason."
         action={
-          <Button variant="primary" icon="purchaseOrders" onClick={() => setNewOpen(true)}>
-            New purchase order
-          </Button>
+          <>
+            <ExportButton filename="purchase-orders" rows={all} columns={[
+              { key: "po_number", label: "PO" },
+              { key: "title", label: "Title", value: (p) => ext.get(p.id)?.title ?? "" },
+              { key: "job", label: "Job", value: (p) => job.get(p.job_id)?.job_number ?? "" },
+              { key: "vendor", label: "Trade", value: (p) => vendor.get(p.vendor_id)?.name ?? "" },
+              { key: "status", label: "Status" },
+              { key: "variance", label: "Variance code", value: (p) => ext.get(p.id)?.variance_code ?? "" },
+              { key: "required_by", label: "Required by" },
+              { key: "total", label: "Total" },
+            ]} />
+            <Button onClick={() => setVarianceOpen(true)}>Variance PO</Button>
+            <Button variant="primary" icon="purchaseOrders" onClick={() => setNewOpen(true)}>
+              New purchase order
+            </Button>
+          </>
         }
       />
 
@@ -162,6 +185,8 @@ export default function PurchaseOrdersPage() {
                   <Link href={`/purchase-orders/${po.id}`} className="hover:underline">
                     {po.po_number}
                   </Link>
+                  {ext.get(po.id)?.title && <div className="text-xs font-normal" style={{ color: "var(--fg-muted)" }}>{ext.get(po.id)?.title}</div>}
+                  {ext.get(po.id)?.is_variance && <Badge tone="warn">Variance{ext.get(po.id)?.variance_code ? ` · ${ext.get(po.id)?.variance_code}` : ""}</Badge>}
                 </td>
                 <td>
                   <Link href={`/jobs/${po.job_id}`} style={{ color: "var(--brand)" }}>
@@ -209,6 +234,7 @@ export default function PurchaseOrdersPage() {
           reloadAll();
         }}
       />
+      <NewVariancePO open={varianceOpen} onClose={() => setVarianceOpen(false)} onCreated={(id) => router.push(`/purchase-orders/${id}`)} />
       {dialog}
     </>
   );

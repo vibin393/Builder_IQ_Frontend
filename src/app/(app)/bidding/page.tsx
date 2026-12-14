@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 
+import { BidPackageSheet, ImportBidTemplate } from "@/components/pkg/pkg_finance/BidPackageSheet";
+import { fin } from "@/lib/pkg/pkg_finance";
+
 import {
   Badge,
   Card,
@@ -38,6 +41,11 @@ export default function BiddingPage() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  // pkg_finance: package detail, templates, responses/approved counts (BID-01/02/03)
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const board = useAsync(() => fin.bidBoard().catch(() => []), [detailId]);
+  const boardById = new Map((board.data ?? []).map((b) => [b.id, b]));
 
   const vendor = byId(vendors.data);
   const code = byId(codes.data);
@@ -104,9 +112,13 @@ export default function BiddingPage() {
         title="Bid management"
         subtitle="Get trades to price the work before committing to it. Awarding a bid raises the purchase order at the quoted price."
         action={
-          <button className="btn btn-primary" onClick={() => setOpen(true)}>
-            New bid package
-          </button>
+          <>
+            <button className="btn btn-ghost" onClick={async () => { const r = await fin.sendBidReminders().catch(() => null); setNote(r ? `Reminders sent for ${r.reminded_packages} package(s).` : null); }}>Send reminders</button>
+            <button className="btn btn-ghost" onClick={() => setImportOpen(true)}>Import from template</button>
+            <button className="btn btn-primary" onClick={() => setOpen(true)}>
+              New bid package
+            </button>
+          </>
         }
       />
 
@@ -164,6 +176,10 @@ export default function BiddingPage() {
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone="neutral">rev {pkg.document_revision}</Badge>
+                  {boardById.get(pkg.id)?.is_template && <Badge tone="brand">Template</Badge>}
+                  {boardById.get(pkg.id)?.bidding_state === "open" && <Badge tone="ok">Bidding open</Badge>}
+                  {boardById.get(pkg.id)?.bidding_state === "closed" && <Badge>Bidding closed</Badge>}
+                  <button className="btn btn-ghost btn-sm" onClick={() => setDetailId(pkg.id)}>Details</button>
                   {pkg.is_overdue && <Badge tone="danger">Overdue</Badge>}
                   <StatusBadge status={pkg.status} />
                   <button
@@ -230,6 +246,12 @@ export default function BiddingPage() {
                   </span>
                 )}
                 <span style={{ color: pkg.is_overdue ? "var(--danger)" : "var(--fg-muted)" }}>Due {day(pkg.due_date)}</span>
+                <span style={{ color: "var(--fg-muted)" }}>
+                  Released <strong style={{ color: "var(--fg)" }}>{boardById.get(pkg.id)?.released_on ? day(boardById.get(pkg.id)?.released_on ?? null) : "--"}</strong>
+                </span>
+                <span style={{ color: "var(--fg-muted)" }}>
+                  Responses <strong style={{ color: "var(--fg)" }}>{boardById.get(pkg.id)?.responses ?? 0}</strong>, Approved <strong style={{ color: "var(--fg)" }}>{boardById.get(pkg.id)?.approved ?? 0}</strong>
+                </span>
               </div>
 
               {expanded === pkg.id && (
@@ -256,6 +278,8 @@ export default function BiddingPage() {
         </div>
       )}
 
+      {detailId && <BidPackageSheet id={detailId} onClose={() => { setDetailId(null); reloadAll(); }} onChanged={() => { reloadAll(); board.reload(); }} />}
+      <ImportBidTemplate open={importOpen} onClose={() => setImportOpen(false)} onCreated={(id) => { reloadAll(); setDetailId(id); }} />
       <NewPackage
         open={open}
         codes={codes.data ?? []}

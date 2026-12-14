@@ -14,15 +14,28 @@
  * planning the week meant opening eight of them. Those two queues are now the
  * page, and the templates sit behind a tab.
  *
+ * P9 (pkg_schedplus): "Across projects" (Buildtopia #22 day/week scheduler and #23 month
+ * calendar, with the CPM critical path highlighted), "Quick schedule" (#24 multi-lot grid
+ * entry) and, on the Templates tab, templates with dependencies, option lockouts, save from
+ * job and import/export (#80).
+ *
  * Durations throughout are working days. They used to be calendar days, so a
  * ten-day task starting Thursday finished Sunday — and over a 115-day build the
  * error compounded to about a third of the programme.
  */
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
+import { useUser } from "@/components/AppShell";
 import { useConfirm } from "@/components/feedback";
+import { usDate } from "@/components/pkg/pkg_schedule/fmt";
+import { JobSchedule } from "@/components/pkg/pkg_schedule/JobSchedule";
+import { PaymentApprovalPrompt } from "@/components/lotplus/PaymentApprovalPrompt";
+import { AcrossProjects } from "@/components/schedplus/AcrossProjects";
+import { JobScheduleExtras } from "@/components/schedplus/JobScheduleExtras";
+import { QuickSchedule } from "@/components/schedplus/QuickSchedule";
+import { TemplateLibrary } from "@/components/schedplus/TemplateDesigner";
 import { useToast } from "@/components/Toast";
 import {
   Badge,
@@ -35,19 +48,39 @@ import {
   Modal,
   PageHeader,
   StatusBadge,
-  day,
   titleCase,
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { scheduleApi } from "@/lib/pkg/pkg_schedule";
+import { schedplusApi } from "@/lib/pkg/pkg_schedplus";
 import type { JobTask, ScheduleTemplate, ScheduleTemplateTask } from "@/types/api";
 
-type Tab = "work" | "templates" | "calendar";
+type Tab = "jobs" | "work" | "templates" | "calendar" | "across" | "quick";
+const TABS: Tab[] = ["jobs", "work", "templates", "calendar", "across", "quick"];
 
 export default function SchedulePage() {
   const [tab, setTab] = useState<Tab>("work");
+  const [jobId, setJobId] = useState("");
+  const [jobRev, setJobRev] = useState(0);
+  const user = useUser();
+  const admin = user?.role === "owner" || user?.role === "admin";
+  // Deep link: /schedule?job=<id> opens that job's schedule (read in an effect, no
+  // useSearchParams — the page is static).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const j = params.get("job");
+    if (j) {
+      setJobId(j);
+      setTab("jobs");
+    }
+    const t = params.get("tab") as Tab | null;
+    if (t && TABS.includes(t)) setTab(t);
+  }, []);
   const [tradeFilter, setTradeFilter] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  // Community setting (screen 61): offer payment approval for the task's POs once it is complete.
+  const [approvalTaskId, setApprovalTaskId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<
     | { kind: "block"; task: JobTask }
     | { kind: "skip"; task: JobTask }
@@ -75,6 +108,9 @@ export default function SchedulePage() {
   const holidays = useAsync(() => api.listHolidays(), []);
   const jobs = useAsync(() => api.jobOptions(), []);
   const vendors = useAsync(() => api.listVendors(), []);
+  const statuses = useAsync(() => scheduleApi.jobStatus(), []);
+  const spFilters = useAsync(() => schedplusApi.filters(), []);
+  const statusOf = byId((statuses.data ?? []).map((r) => ({ ...r, id: r.job_id })));
 
   const job = byId(jobs.data);
   const vendor = byId(vendors.data);
@@ -121,6 +157,7 @@ export default function SchedulePage() {
           : "On schedule. Nothing behind it moved.",
       );
       refresh();
+      setApprovalTaskId(task.id);
     } catch (err) {
       toast.error(
         "That did not go through",
@@ -138,6 +175,9 @@ export default function SchedulePage() {
 
   return (
     <>
+      {approvalTaskId && (
+        <PaymentApprovalPrompt taskId={approvalTaskId} onClose={() => setApprovalTaskId(null)} onApproved={refresh} />
+      )}
       <PageHeader
         title="Schedule"
         subtitle="What is running, what has stopped, and what is due. Durations are working days — the calendar stretches around weekends and holidays."
@@ -202,8 +242,11 @@ export default function SchedulePage() {
           {(
             [
               ["work", "The work"],
+              ["across", "Across projects"],
+              ["quick", "Quick schedule"],
+              ["jobs", "Job schedules"],
               ["templates", "Templates"],
-              ["calendar", "Calendar"],
+              ["calendar", "Holidays"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -238,6 +281,77 @@ export default function SchedulePage() {
           </select>
         )}
       </div>
+
+      {tab === "jobs" && (
+        <div className="grid gap-5 lg:grid-cols-[15rem_1fr]">
+          <div className="no-print">
+            <select
+              className="input lg:hidden"
+              aria-label="Job"
+              value={jobId}
+              onChange={(e) => setJobId(e.target.value)}
+            >
+              <option value="">Choose a job…</option>
+              {(jobs.data ?? []).map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.display_name}
+                </option>
+              ))}
+            </select>
+            <nav className="hidden max-h-[75vh] overflow-y-auto lg:block" aria-label="Jobs">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--fg-subtle)" }}>
+                All {(jobs.data ?? []).length} jobs
+              </p>
+              {(jobs.data ?? []).map((j) => {
+                const st = statusOf.get(j.id);
+                return (
+                  <button
+                    key={j.id}
+                    type="button"
+                    onClick={() => setJobId(j.id)}
+                    className="mb-0.5 block w-full rounded-md px-3 py-2 text-left text-sm"
+                    style={jobId === j.id ? { background: "var(--brand-soft)", color: "var(--brand-fg)", fontWeight: 600 } : undefined}
+                  >
+                    <span className="block truncate">{j.display_name}</span>
+                    <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                      {st && st.item_count ? `${st.item_count} items · ${st.percent_complete}% · ${st.status === "online" ? "Online" : "Offline"}` : "No schedule"}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+          <div className="min-w-0">
+            {jobId ? (
+              <>
+                <div className="mb-3 flex flex-wrap items-baseline gap-3">
+                  <h2 className="text-lg font-semibold">
+                    {(jobs.data ?? []).find((j) => j.id === jobId)?.display_name ?? "Job"}
+                  </h2>
+                  <Link href={`/jobs/${jobId}`} className="text-sm" style={{ color: "var(--brand)" }}>
+                    Open job
+                  </Link>
+                </div>
+                <JobScheduleExtras
+                  key={`x-${jobId}`}
+                  jobId={jobId}
+                  onApplied={() => {
+                    setJobRev((n) => n + 1);
+                    statuses.reload();
+                  }}
+                />
+                <JobSchedule key={`${jobId}-${jobRev}`} jobId={jobId} onChanged={() => statuses.reload()} />
+              </>
+            ) : (
+              <Card>
+                <p className="text-sm" style={{ color: "var(--fg-muted)" }}>
+                  Pick a job to see its schedule as a calendar, list or Gantt chart.
+                </p>
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
 
       {tab === "work" && (
         <div className="space-y-5">
@@ -281,8 +395,21 @@ export default function SchedulePage() {
         </div>
       )}
 
+      {tab === "across" && <AcrossProjects filters={spFilters.data} />}
+
+      {tab === "quick" && <QuickSchedule filters={spFilters.data} />}
+
       {tab === "templates" && (
         <div className="space-y-5">
+          <TemplateLibrary
+            filters={spFilters.data}
+            admin={admin}
+            onChanged={() => {
+              templates.reload();
+              summary.reload();
+              spFilters.reload();
+            }}
+          />
           {templates.loading ? (
             <Loading />
           ) : (templates.data ?? []).length === 0 ? (
@@ -314,7 +441,7 @@ export default function SchedulePage() {
       {tab === "calendar" && (
         <Card title="Days we do not work" padded={false}>
           <p className="px-5 py-3 text-sm" style={{ color: "var(--fg-muted)" }}>
-            Weekends are excluded everywhere. These are the extra days — bank holidays, the
+            Weekends are excluded everywhere. These are the extra days — federal holidays, the
             Christmas shutdown. Every duration in the schedule stretches around them.
           </p>
           <DataTable
@@ -327,7 +454,7 @@ export default function SchedulePage() {
           >
             {(holidays.data ?? []).map((hday) => (
               <tr key={hday.id}>
-                <td className="text-sm">{day(hday.on_date)}</td>
+                <td className="text-sm">{usDate(hday.on_date)}</td>
                 <td className="text-sm">{hday.name}</td>
                 <td className="num">
                   <button
@@ -366,7 +493,7 @@ export default function SchedulePage() {
         <ReasonDialog
           title={`Why has ${dialog.task.name} stopped?`}
           body="A schedule that cannot say why it stopped is one nobody trusts. Somebody will ask why the trade did not turn up."
-          placeholder="Plot waterlogged after the storm"
+          placeholder="Lot flooded after the storm"
           label="Block it"
           onClose={() => setDialog(null)}
           onSubmit={(reason) => api.blockTask(dialog.task.id, reason)}
@@ -380,7 +507,7 @@ export default function SchedulePage() {
         <ReasonDialog
           title={`Skip ${dialog.task.name}?`}
           body="A skipped task did not happen — counting it as done would report work nobody did. It is part of the standard sequence, so leaving it out is a decision about this house."
-          placeholder="Timber frame delivered pre-assembled"
+          placeholder="Trusses delivered pre-assembled"
           label="Skip it"
           onClose={() => setDialog(null)}
           onSubmit={(reason) => api.skipTask(dialog.task.id, reason)}
@@ -533,7 +660,7 @@ function TaskTable({
             )}
           </td>
           <td className="num text-sm">
-            {day(t.scheduled_start)} – {day(t.scheduled_finish)}
+            {usDate(t.scheduled_start)} – {usDate(t.scheduled_finish)}
             <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
               {t.duration_days} working day{t.duration_days === 1 ? "" : "s"}
             </div>
@@ -1114,7 +1241,7 @@ function NewHoliday({ onClose, onDone }: { onClose: () => void; onDone: () => vo
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
-              placeholder="August bank holiday"
+              placeholder="Labor Day"
             />
           </Field>
         </div>

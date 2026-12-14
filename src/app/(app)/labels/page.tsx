@@ -3,23 +3,20 @@
 import { Button } from "@/components/Button";
 import { EmptyState, ErrorNote, Loading, PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
-import { byId, useAsync } from "@/lib/hooks";
-import type { Lot } from "@/types/api";
+import { useAsync } from "@/lib/hooks";
 
 export default function LabelsPage() {
   const jobs = useAsync(() => api.listJobs({ size: 200 } as never).then((p) => p.items), []);
-  const lots = useAsync(async () => {
-    const comms = await api.listCommunities();
-    const all = await Promise.all(comms.map((c) => api.listLots(c.id).catch(() => [] as Lot[])));
-    return all.flat();
-  }, []);
 
-  const loading = jobs.loading || lots.loading;
-  const lotById = byId(lots.data);
-  const rows = (jobs.data ?? []).map((j) => {
-    const lot = lotById.get(j.lot_id);
-    return { id: j.id, name: j.elevation || `Home ${j.job_number}`, address: lot?.address || "", number: j.job_number };
-  });
+  // The server resolves name and address for every job: a custom job's own, else the
+  // plot's - so a job with no plot still gets a label.
+  const loading = jobs.loading;
+  const rows = (jobs.data ?? []).map((j) => ({
+    id: j.id,
+    name: j.display_name,
+    address: j.display_address || "",
+    number: j.job_number,
+  }));
 
   return (
     <>
@@ -28,7 +25,7 @@ export default function LabelsPage() {
         subtitle="Printable address labels for every home — for site packs, mailers and signage."
         action={<Button variant="primary" onClick={() => window.print()}>Print labels</Button>}
       />
-      {(jobs.error || lots.error) && <ErrorNote message={jobs.error || lots.error || ""} />}
+      {jobs.error && <ErrorNote message={jobs.error} />}
       {loading ? (
         <Loading label="Loading labels" />
       ) : rows.length === 0 ? (

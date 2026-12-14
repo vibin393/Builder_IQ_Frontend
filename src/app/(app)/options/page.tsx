@@ -5,28 +5,48 @@ import { useState } from "react";
 
 import { Button } from "@/components/Button";
 import { AnimatedNumber } from "@/components/feedback";
-import { OPTION_CATEGORIES, OptionForm, categoryLabel } from "@/components/OptionForm";
+import { OptionForm } from "@/components/OptionForm";
+import { OptStatusBadge, OptionsSubnav, errMsg } from "@/components/optplus/common";
 import { useToast } from "@/components/Toast";
 import { Badge, Card, DataTable, ErrorNote, Loading, PageHeader, StatTile, money } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
-import type { OptionCategory } from "@/types/api";
+import { optplus } from "@/lib/pkg/pkg_optplus";
+import type { OptionStatus } from "@/types/pkg/pkg_optplus";
 
 export default function OptionsPage() {
-  const [category, setCategory] = useState<OptionCategory | "">("");
+  const [categoryId, setCategoryId] = useState("");
   const [active, setActive] = useState<"true" | "false" | "">("true");
   const [search, setSearch] = useState("");
   const [planId, setPlanId] = useState("");
   const options = useAsync(
     () =>
       api.listOptions({
-        category: category || undefined,
         active: active === "" ? undefined : active === "true",
         search: search.trim() || undefined,
         plan_id: planId || undefined,
       }),
-    [category, active, search, planId],
+    [active, search, planId],
   );
+  const meta = useAsync(() => optplus.meta(), []);
+  const cats = useAsync(() => optplus.categories(), []);
+  const metaById = new Map((meta.data ?? []).map((m) => [m.option_id, m]));
+  const shown = (options.data ?? []).filter((o) => !categoryId || metaById.get(o.id)?.category_id === categoryId);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [bulkStatus, setBulkStatus] = useState<OptionStatus>("inactive");
+  const allOn = shown.length > 0 && shown.every((o) => picked.has(o.id));
+  async function applyBulk() {
+    try {
+      const r = await optplus.bulkStatus({ option_ids: [...picked], status: bulkStatus, scope: "company" });
+      toast.success(`${r.updated} option${r.updated === 1 ? "" : "s"} set to ${bulkStatus}`);
+      setPicked(new Set());
+      options.reload();
+      meta.reload();
+      summary.reload();
+    } catch (e) {
+      toast.error("Status not changed", errMsg(e));
+    }
+  }
   const summary = useAsync(() => api.optionPortfolio(), []);
   const plans = useAsync(() => api.listPlans(true), []);
   const [open, setOpen] = useState(false);
@@ -45,6 +65,7 @@ export default function OptionsPage() {
           </Button>
         }
       />
+      <OptionsSubnav />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
@@ -99,12 +120,12 @@ export default function OptionsPage() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className="input" style={{ width: "auto" }} value={category} onChange={(e) => setCategory(e.target.value as OptionCategory | "")}>
+        <select className="input" style={{ width: "auto" }} value={categoryId} onChange={(e) => setCategoryId(e.target.value)} aria-label="Category">
           <option value="">All categories</option>
-          {OPTION_CATEGORIES.map((c) => (
-            <option key={c.value} value={c.value}>
-              {c.label}
-              {s?.by_category[c.value] ? ` (${s.by_category[c.value]})` : ""}
+          {(cats.data ?? []).map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+              {c.option_count ? ` (${c.option_count})` : ""}
             </option>
           ))}
         </select>
@@ -123,6 +144,20 @@ export default function OptionsPage() {
         </select>
       </div>
 
+      {picked.size > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg p-3" style={{ background: "var(--brand-soft)" }} data-testid="catalog-bulk-bar">
+          <span className="text-sm font-medium">Update status of {picked.size} option{picked.size === 1 ? "" : "s"} (company-wide):</span>
+          <select className="input" style={{ width: "auto" }} value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value as OptionStatus)} aria-label="Bulk status">
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+            <option value="archived">Archived</option>
+          </select>
+          <Button variant="primary" size="sm" onClick={applyBulk}>Update status</Button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set())}>Clear</button>
+          <Link href="/options/plan-codes" className="text-sm underline">Per plan or community…</Link>
+        </div>
+      )}
+
       <Card padded={false}>
         {options.loading ? (
           <Loading />
@@ -133,6 +168,10 @@ export default function OptionsPage() {
         ) : (
           <DataTable
             columns={[
+              {
+                key: "sel",
+                label: <input type="checkbox" aria-label="Select all options" checked={allOn} onChange={() => setPicked(allOn ? new Set() : new Set(shown.map((o) => o.id)))} />,
+              },
               { key: "opt", label: "Option" },
               { key: "cat", label: "Category" },
               { key: "price", label: "Price", align: "right" },
@@ -143,11 +182,20 @@ export default function OptionsPage() {
             ]}
             empty="No options match."
           >
-            {(options.data ?? []).map((o) => {
+            {shown.map((o) => {
               const st = o.stats;
+              const m = metaById.get(o.id);
               const pct = st?.margin_pct ? Number(st.margin_pct) : null;
               return (
                 <tr key={o.id} style={o.is_active ? undefined : { opacity: 0.6 }}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${o.code}`}
+                      checked={picked.has(o.id)}
+                      onChange={() => setPicked((x) => { const n = new Set(x); if (n.has(o.id)) n.delete(o.id); else n.add(o.id); return n; })}
+                    />
+                  </td>
                   <td>
                     <Link href={`/options/${o.id}`} className="font-medium hover:underline" style={{ color: "var(--brand)" }}>
                       {o.name}
@@ -157,11 +205,14 @@ export default function OptionsPage() {
                       {o.is_structural && <Badge tone="warn">structural</Badge>}
                       {st?.plans ? <Badge tone="neutral">{st.plans} plan{st.plans === 1 ? "" : "s"}</Badge> : null}
                       {o.max_quantity > 1 && <Badge tone="neutral">up to {o.max_quantity}{o.unit ? ` ${o.unit}` : ""}</Badge>}
-                      {!o.is_active && <Badge tone="neutral">archived</Badge>}
+                      {m && m.status !== "active" ? <OptStatusBadge status={m.status} /> : !o.is_active && <Badge tone="neutral">archived</Badge>}
+                      {m?.nso && <Badge tone="brand">from NSO #{m.nso.number}</Badge>}
+                      {m && m.rooms.length > 0 && <Badge tone="neutral">{m.rooms.map((r) => r.name).join(", ")}</Badge>}
+                      {m && (m.requires > 0 || m.excludes > 0) && <Badge tone="warn">{m.requires + m.excludes} rule{m.requires + m.excludes === 1 ? "" : "s"}</Badge>}
                     </div>
                   </td>
                   <td>
-                    <Badge tone="neutral">{categoryLabel(o.category)}</Badge>
+                    <Badge tone="neutral">{m?.category ?? o.category}</Badge>
                   </td>
                   <td className="num">{money(o.price)}</td>
                   <td className="num">{st?.cost_lines ? money(st.cost) : <Badge tone={Number(o.price) ? "danger" : "neutral"}>none</Badge>}</td>
@@ -201,6 +252,7 @@ export default function OptionsPage() {
             toast.success(`${o.code} created`, "Add its cost lines so a sale moves the budget too.");
             options.reload();
             summary.reload();
+            meta.reload();
           }}
         />
       )}

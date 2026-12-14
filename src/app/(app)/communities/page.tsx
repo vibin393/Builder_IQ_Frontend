@@ -24,7 +24,7 @@ export default function CommunitiesPage() {
     <>
       <PageHeader
         title="Communities"
-        subtitle="Developments, released a phase at a time. A plot's status is its sales position — a home being built on it is shown separately, so a speculative home stays on sale."
+        subtitle="Developments, released a phase at a time. A lot's status is its sales position — a home being built on it is shown separately, so a speculative home stays on sale."
         action={
           <Button variant="primary" onClick={() => setOpen(true)}>
             New community
@@ -39,7 +39,7 @@ export default function CommunitiesPage() {
           hint={p ? `${p.communities} developments · ${p.by_status.planning ?? 0} in planning` : undefined}
         />
         <StatTile
-          label="Plots for sale"
+          label="Lots for sale"
           value={<AnimatedNumber value={p?.plots.available ?? 0} />}
           tone={p && !p.plots.available && p.by_status.selling ? "danger" : "default"}
           hint={p ? `${p.plots.held} on hold · ${p.unreleased_plots} not released` : undefined}
@@ -59,7 +59,7 @@ export default function CommunitiesPage() {
           label="Holds ending this week"
           value={p?.holds_expiring_soon ?? "—"}
           tone={p?.holds_expiring_soon ? "warn" : "ok"}
-          hint="Chase the buyer or let the plot go back on sale"
+          hint="Chase the buyer or let the lot go back on sale"
         />
         <StatTile
           label="Sold, not handed over"
@@ -67,7 +67,7 @@ export default function CommunitiesPage() {
           hint={p ? `${p.plots.closed} handed over to date` : undefined}
         />
         <StatTile label="Live homes" value={p?.live_homes ?? "—"} hint="Started and not yet handed over" />
-        <StatTile label="Total plots" value={p?.plots.total ?? "—"} />
+        <StatTile label="Total lots" value={p?.plots.total ?? "—"} />
       </div>
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -97,7 +97,7 @@ export default function CommunitiesPage() {
               { key: "name", label: "Community" },
               { key: "status", label: "Status" },
               { key: "loc", label: "Location" },
-              { key: "plots", label: "Plots" },
+              { key: "plots", label: "Lots" },
               { key: "pace", label: "Sales pace", align: "right" },
               { key: "supply", label: "Supply", align: "right" },
               { key: "homes", label: "Homes", align: "right" },
@@ -123,7 +123,7 @@ export default function CommunitiesPage() {
                     <StatusBadge status={c.status.replace("_", " ")} />
                   </td>
                   <td style={{ color: "var(--fg-muted)" }}>
-                    {[c.city, c.county].filter(Boolean).join(", ") || "—"}
+                    {[c.city, (c as typeof c & { state?: string | null }).state ?? c.county].filter(Boolean).join(", ") || "—"}
                     {c.postcode && (
                       <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
                         {c.postcode}

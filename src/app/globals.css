@@ -1,10 +1,18 @@
 @import "tailwindcss";
 
+/* Wide-screen breakpoints scaled to 90%, to match the 90% desktop density set on
+   html below. A 1280-wide laptop at 150% Windows scaling (~1276 CSS px) then gets
+   the same wide layout it shows at 90% browser zoom. */
+@theme {
+  --breakpoint-xl: 72rem;
+  --breakpoint-2xl: 86.4rem;
+}
+
 /* ============================================================== tokens === */
 
 :root {
   /* ---------------------------------------------------------------------
-     Titan CR Inc brand palette.
+     BuilderIQ brand palette.
      Sampled from the supplied logo: #0f172a navy, #00274c deep brand navy,
      #f1f5f9 near-white, #0f98cc accent, #305c81 monogram steel.
      --------------------------------------------------------------------- */
@@ -147,6 +155,14 @@ body {
   height: 100%;
 }
 
+/* Desktop density: render at the same scale as 90% browser zoom. Text, spacing and
+   layout tokens are rem-based, so scaling the root size scales the whole UI. */
+@media (min-width: 1024px) {
+  html {
+    font-size: 90%;
+  }
+}
+
 body {
   background: var(--bg);
   color: var(--fg);
@@ -277,6 +293,10 @@ h2,
 .sidebar-open {
   transform: translateX(0);
   box-shadow: var(--shadow-lg);
+  /* Sit above the .scrim (z-45) so the open mobile menu is never overlapped by
+     page content such as the dashboard toolbar. Mobile only — the desktop
+     sidebar is position:static and ignores this. */
+  z-index: 50;
 }
 @media (min-width: 768px) {
   .sidebar {
@@ -744,7 +764,9 @@ h2,
 .scrim {
   position: fixed;
   inset: 0;
-  z-index: 30;
+  /* Above page content (incl. the dashboard's relative z-40 toolbar) so the
+     mobile menu backdrop covers everything; the open sidebar sits above it. */
+  z-index: 45;
   background: rgba(6, 9, 14, 0.5);
   backdrop-filter: blur(2px);
   animation: fade-up 0.18s ease both;
@@ -756,7 +778,10 @@ h2,
   display: flex;
   align-items: center;
   position: relative;
-  z-index: 1;
+  /* The header holds dropdowns (record search, quick-create, notifications), so it
+     sits above page content - .page-header (30) and the dashboard toolbar (40) -
+     but under the mobile nav scrim (45) and the open sidebar (50). */
+  z-index: 42;
   gap: 0.6rem;
   height: var(--topbar-h);
   flex-shrink: 0;
@@ -878,8 +903,19 @@ h2,
   border-start-end-radius: 11px;
 }
 
+/* Default sizing lives in a cascade layer so Tailwind width utilities on a field
+   (w-auto, w-40, max-w-[9rem] …) win. Unlayered, `width: 100%` beat them all and
+   every filter in a wrapping toolbar took a whole line to itself. */
+@layer components {
+  .input {
+    width: 100%;
+    /* fixed inline widths (style={{ width: 260 }}) must never spill into the next field on narrow screens */
+    max-width: 100%;
+  }
+}
+
 .input {
-  width: 100%;
+  min-width: 0;
   background: var(--bg);
   border: 1px solid var(--border-strong);
   color: var(--fg);
@@ -891,6 +927,12 @@ h2,
     border-color 0.12s ease,
     box-shadow 0.12s ease;
 }
+/* inside tables keep the set width: the table scrolls sideways instead of squashing the boxes */
+td .input,
+th .input {
+  max-width: none;
+}
+
 .input:focus {
   border-color: var(--brand);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent);
@@ -969,6 +1011,15 @@ table.data td {
   padding: 0.7rem 0.8rem;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
+  /* Wide tables scroll sideways inside their card rather than crushing names
+     and dates into one word per line. */
+  min-width: 6.5rem;
+}
+/* …except cells that only hold a checkbox, an icon button or nothing. */
+table.data td:empty,
+table.data td:has(> input[type="checkbox"]:only-child),
+table.data td:has(> .icon-btn:only-child) {
+  min-width: 0;
 }
 table.data tbody tr:last-child td {
   border-bottom: none;
@@ -2082,7 +2133,19 @@ html.guide-mode main th:hover {
 .control-grid {
   display: grid;
   gap: 0.75rem;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  /* Six chips: fixed column counts that divide six (2 / 3 / 6), so no row is
+     left with a single chip. auto-fit gave 5 + 1 on ~1280px screens. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+  .control-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1536px) {
+  .control-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 
 .control-chip {
@@ -2372,7 +2435,7 @@ html.guide-mode main th:hover {
   min-width: 0;
 }
 
-/* Image-based Titan CR Inc lockup: wordmark artwork stacked over an optional subtitle. */
+/* Legacy image-based lockup (no longer used by Logo.tsx; kept for safety). */
 .logo-lockup-img {
   flex-direction: column;
   align-items: flex-start;
@@ -2432,11 +2495,17 @@ html.guide-mode main th:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: var(--font-brand-stack);
-  font-weight: 700;
+  font-weight: 800;
   font-size: 0.95rem;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   color: var(--fg);
   white-space: nowrap;
+}
+
+/* "IQ" in the BuilderIQ wordmark. --brand is redefined inside .sidebar, so this
+   is a light blue on the navy rail and the brand blue on light surfaces. */
+.logo-accent {
+  color: var(--brand);
 }
 
 /* The letterspaced line under the name, as in the supplied artwork. */
@@ -3154,6 +3223,33 @@ html.guide-mode main th:hover {
 .report-tabs::-webkit-scrollbar {
   display: none;
 }
+/* One bar for all report tabs: wraps with a tight row gap instead of scrolling. */
+.report-tabs-wrap {
+  flex-wrap: wrap;
+  row-gap: 0.45rem;
+  overflow-x: visible;
+}
+/* All ten report tabs on one line with a thin divider between the operational and
+   the financial ones. Below 1600px the small icons are dropped so they fit at
+   ~1280px laptop widths instead of leaving 1-2 tabs alone on a second row. */
+.report-tabs-sep {
+  align-self: stretch;
+  width: 1px;
+  margin: 0.2rem 0.15rem;
+  background: var(--border);
+}
+.report-tabs-wrap {
+  gap: 0.3rem;
+}
+@media (max-width: 1599px) {
+  .report-tabs-wrap .report-tab {
+    padding: 0.4rem 0.7rem;
+  }
+  .report-tabs-wrap .report-tab svg {
+    display: none;
+  }
+}
+
 
 .report-tab {
   display: inline-flex;
@@ -4179,3 +4275,90 @@ html.guide-mode main th:hover {
   .hero-jib, .hero-hoist, .hero-floor { animation: none !important; }
   .hero-bar, .hero-floor { transform: scaleY(1); opacity: 1; }
 }
+
+/* ===================================================== photos & videos === */
+/* Folder cards and media tiles for the BuilderTrend-style Photos / Videos library. */
+
+.media-folder {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+.media-folder:hover,
+.media-folder:focus-visible {
+  border-color: var(--brand);
+  box-shadow: 0 6px 18px -10px rgba(15, 40, 80, 0.35);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.media-tile {
+  transition: box-shadow 0.15s ease;
+}
+.media-tile:hover {
+  box-shadow: 0 8px 22px -12px rgba(15, 40, 80, 0.4);
+}
+
+/* Selection checkbox: hidden until the tile is hovered/focused (or anything is selected). */
+.media-check {
+  opacity: 0;
+  cursor: pointer;
+  accent-color: var(--brand);
+  transition: opacity 0.12s ease;
+}
+.media-tile:hover .media-check,
+.media-check:focus-visible,
+.media-check:checked {
+  opacity: 1;
+}
+/* Touch screens have no hover: always show the checkbox there. */
+@media (hover: none) {
+  .media-check { opacity: 1; }
+}
+
+/* ===================================================== print conventions === */
+/* GLB-08: <PrintButton/> prints the current record. Action buttons never print;
+   anything marked .no-print is hidden; if a page has a .print-area, only it prints. */
+@media print {
+  .no-print,
+  .btn2,
+  .modal-backdrop,
+  [role="menu"] {
+    display: none !important;
+  }
+  body:has(.print-area) .main-inner > :not(.print-area) {
+    display: none !important;
+  }
+  .print-area {
+    display: block !important;
+  }
+  a[href]::after {
+    content: "";
+  }
+}
+
+/* Pro forma executive summary tables: room between number columns, no wrapping. */
+.pf-sumtable th,
+.pf-sumtable td {
+  padding: 2px 0 2px 14px;
+  white-space: nowrap;
+}
+.pf-sumtable th:first-child,
+.pf-sumtable td:first-child {
+  padding-left: 0;
+}
+
+/* --- dashboard panel grid: panels in one row end at the same line --------- */
+.dash-grid > * { display: flex; flex-direction: column; min-width: 0; }
+.dash-grid > * > .card { flex: 1 1 auto; display: flex; flex-direction: column; }
+.dash-grid > * > .card > div:last-child { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
+
+/* --- compact hero: the animation gives way first, so the four stat tiles stay
+   on the same line as the greeting on laptop widths ------------------------ */
+@media (min-width: 1024px) {
+  .hero-mini { flex-wrap: nowrap; }
+  .hero-mini-left { flex: 0 1 auto; }
+  .hero-mini-anim { flex: 1 1 0; min-width: 0; }
+  .hero-mini-stats { flex-wrap: nowrap; flex: 0 0 auto; }
+}
+
+/* Card grids: an odd last card spans the full row instead of sitting alone at half width. */
+.fill-last > :last-child:nth-child(odd) { grid-column: 1 / -1; }

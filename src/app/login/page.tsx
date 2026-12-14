@@ -9,6 +9,8 @@ import { Logo } from "@/components/Logo";
 import { HouseBuilder } from "@/components/Preloader";
 import { ErrorNote, Field } from "@/components/ui";
 import { api, tokenStore } from "@/lib/api";
+import { platformApi } from "@/lib/pkg/pkg_platform";
+import { landingPathFor } from "@/lib/roles";
 
 type Mode = "login" | "register";
 
@@ -48,6 +50,12 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [slide, setSlide] = useState(0);
+  // SET-06: second factor and forced password change.
+  const [otpNeeded, setOtpNeeded] = useState(false);
+  const [otp, setOtp] = useState("");
+  const [mustChange, setMustChange] = useState(false);
+  const [newPw, setNewPw] = useState("");
+  const [newPw2, setNewPw2] = useState("");
 
   // The panel cycles slowly — fast enough to feel alive, slow enough to read.
   useEffect(() => {
@@ -61,19 +69,42 @@ export default function LoginPage() {
   async function submit() {
     setError(null);
     try {
-      const tokens =
+      const result =
         mode === "login"
-          ? await api.login(form.email, form.password)
+          ? await platformApi.loginWithCode(form.email, form.password, otpNeeded ? otp.trim() : undefined)
           : await api.register(form);
-      tokenStore.set(tokens);
+      if ("two_factor_required" in result) {
+        // Password accepted; the account has two-factor sign-in on.
+        setOtpNeeded(true);
+        return;
+      }
+      tokenStore.set(result);
       const me = await api.me();
-      router.push(
-        me.role === "trade" ? "/portal" : me.role === "homeowner" ? "/my-home" : "/dashboard",
-      );
+      if ((me as { must_change_password?: boolean }).must_change_password) {
+        setMustChange(true);
+        return;
+      }
+      router.push(landingPathFor(me.role));
     } catch (err) {
       const message = err instanceof Error ? err.message : "Something went wrong";
       setError(message);
       throw err; // keeps the button spinner honest
+    }
+  }
+
+  async function changePassword() {
+    setError(null);
+    if (newPw !== newPw2) {
+      setError("The new passwords do not match.");
+      throw new Error("mismatch");
+    }
+    try {
+      await platformApi.changePassword(form.password, newPw);
+      const me = await api.me();
+      router.push(landingPathFor(me.role));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change the password");
+      throw err;
     }
   }
 
@@ -95,6 +126,27 @@ export default function LoginPage() {
             </p>
           </div>
 
+          {mustChange ? (
+            <form className="auth-fields" onSubmit={(e) => { e.preventDefault(); changePassword().catch(() => {}); }}>
+              <div className="auth-field">
+                <p className="text-sm" style={{ color: "var(--fg-muted)" }}>Your password was set by an administrator. Choose your own to continue.</p>
+              </div>
+              <div className="auth-field">
+                <Field label="New password">
+                  <input className="input" type="password" required minLength={8} autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+                </Field>
+              </div>
+              <div className="auth-field">
+                <Field label="Confirm new password">
+                  <input className="input" type="password" required minLength={8} autoComplete="new-password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} />
+                </Field>
+              </div>
+              {error && <div className="auth-field"><ErrorNote message={error} /></div>}
+              <div className="auth-field">
+                <Button type="submit" variant="primary" size="lg" block loadingText="Saving…" onClick={changePassword}>Set password and continue</Button>
+              </div>
+            </form>
+          ) : (
           <form
             className="auth-fields"
             onSubmit={(e) => {
@@ -111,7 +163,7 @@ export default function LoginPage() {
                       value={form.company_name}
                       onChange={set("company_name")}
                       required
-                      placeholder="Titan CR Inc"
+                      placeholder="Acme Builders"
                     />
                   </Field>
                 </div>
@@ -167,6 +219,23 @@ export default function LoginPage() {
               </Field>
             </div>
 
+            {otpNeeded && mode === "login" && (
+              <div className="auth-field">
+                <Field label="Authentication code" hint="Enter the 6-digit code from your authenticator app.">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    autoFocus
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                    placeholder="123456"
+                  />
+                </Field>
+              </div>
+            )}
+
             {error && (
               <div className="auth-field">
                 <ErrorNote message={error} />
@@ -187,6 +256,7 @@ export default function LoginPage() {
               </Button>
             </div>
           </form>
+          )}
 
           <button
             className="auth-switch"

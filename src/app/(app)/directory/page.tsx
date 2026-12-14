@@ -22,6 +22,8 @@ import {
   Tabs,
   Tone,
 } from "@/components/ui";
+import { PortalAccess } from "@/components/pkg/pkg_platform/PortalAccess";
+import { TodoList } from "@/components/setupplus/TodoList";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import type { DirectoryContact, DirectoryContactType } from "@/types/api";
@@ -61,6 +63,9 @@ function typeTone(t: DirectoryContactType): Tone {
 export default function DirectoryPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
+  const [mode, setMode] = useState<"contacts" | "to_do" | "portal_access">("contacts");
+  const [todoTab, setTodoTab] = useState<"broker_agents" | "mortgage_companies">("broker_agents");
+  const me = useAsync(() => api.me(), []);
 
   const summary = useAsync(() => api.directorySummary(), []);
   const rows = useAsync(
@@ -92,7 +97,7 @@ export default function DirectoryPage() {
         subtitle="Every contact the business holds — customers, trades, internal users and realtors — in one searchable place."
         action={
           <input
-            className="input w-auto max-w-[18rem]"
+            className="input w-[18rem] max-w-full"
             placeholder="Search name, company or email…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -101,6 +106,15 @@ export default function DirectoryPage() {
         }
       />
 
+      <Tabs tabs={["contacts", "to_do", "portal_access"] as const} active={mode} onChange={setMode} />
+      {mode === "to_do" ? (
+        <div>
+          <Tabs tabs={["broker_agents", "mortgage_companies"] as const} active={todoTab} onChange={setTodoTab} />
+          {todoTab === "broker_agents"
+            ? <TodoList key="broker" target="broker" title="Broker agent to-dos" />
+            : <TodoList key="mortgage" target="mortgage" title="Mortgage company / loan officer to-dos" />}
+        </div>
+      ) : mode === "portal_access" ? <PortalAccess canInvite={me.data?.role === "owner" || me.data?.role === "admin"} /> : (<>
       {s && (
         <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <StatTile label="All contacts" value={s.total} />
@@ -180,6 +194,7 @@ export default function DirectoryPage() {
           </DataTable>
         )}
       </Card>
+      </>)}
     </div>
   );
 }

@@ -57,7 +57,7 @@ export default function MyHomePage() {
             {home.data.homes.map((h) => (
               <StatTile
                 key={h.job_id}
-                label={`Home ${h.job_number}`}
+                label={h.display_name || `Home ${h.job_number}`}
                 value={titleCase(h.status)}
                 hint={
                   h.closing_date
@@ -72,9 +72,10 @@ export default function MyHomePage() {
 
           <div className="mb-6 grid gap-6 lg:grid-cols-3">
             {home.data.homes.map((h) => (
-              <Card key={h.job_id} title={`Home ${h.job_number}`}>
+              <Card key={h.job_id} title={h.display_name || `Home ${h.job_number}`}>
                 <div className="space-y-3 text-sm">
                   <Row label="Status" value={<StatusBadge status={h.status} />} />
+                  {h.display_address && <Row label="Address" value={h.display_address} />}
                   <Row label="Purchase price" value={money(h.contract_total)} />
                   <Row label="Expected completion" value={day(h.projected_completion)} />
                   <Row label="Closing" value={day(h.closing_date)} />

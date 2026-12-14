@@ -26,25 +26,29 @@ import type { ComplianceDocument, DocumentType, Prequalification } from "@/types
 const TABS = ["Trades", "Expiring paperwork", "Cover gaps"] as const;
 type Tab = (typeof TABS)[number];
 
-/** UK paperwork first; the legacy US-style types stay selectable for old records. */
-const DOC_TYPES: { value: DocumentType; label: string }[] = [
-  { value: "public_liability", label: "Public liability insurance" },
-  { value: "employers_liability", label: "Employers' liability insurance" },
-  { value: "professional_indemnity", label: "Professional indemnity" },
-  { value: "cis_registration", label: "CIS registration" },
-  { value: "vat_registration", label: "VAT registration" },
-  { value: "trade_accreditation", label: "Trade accreditation (Gas Safe, NICEIC…)" },
-  { value: "health_safety_policy", label: "Health & safety policy" },
-  { value: "dbs_check", label: "DBS check" },
-  { value: "other", label: "Other" },
+/** US trade paperwork first (GLB-03, pkg_jobs): W-9, general liability, workers' comp,
+ *  auto, umbrella and licences. The UK types stay selectable for records created before. */
+const DOC_TYPES: { value: DocumentType; label: string; group: "US" | "UK" }[] = [
+  { value: "w9", label: "W-9 (taxpayer ID)", group: "US" },
+  { value: "general_liability", label: "General liability insurance (COI)", group: "US" },
+  { value: "workers_comp", label: "Workers' compensation insurance", group: "US" },
+  { value: "auto_liability", label: "Commercial auto liability", group: "US" },
+  { value: "umbrella", label: "Umbrella / excess liability", group: "US" },
+  { value: "trade_licence", label: "Contractor license", group: "US" },
+  { value: "business_licence", label: "Business license", group: "US" },
+  { value: "safety_program", label: "Safety program", group: "US" },
+  { value: "other", label: "Other", group: "US" },
+  { value: "public_liability", label: "Public liability insurance", group: "UK" },
+  { value: "employers_liability", label: "Employers' liability insurance", group: "UK" },
+  { value: "professional_indemnity", label: "Professional indemnity", group: "UK" },
+  { value: "cis_registration", label: "CIS registration", group: "UK" },
+  { value: "vat_registration", label: "VAT registration", group: "UK" },
+  { value: "trade_accreditation", label: "Trade accreditation", group: "UK" },
+  { value: "health_safety_policy", label: "Health & safety policy", group: "UK" },
+  { value: "dbs_check", label: "DBS check", group: "UK" },
 ];
 
-const DOC_LABEL: Record<string, string> = {
-  ...Object.fromEntries(DOC_TYPES.map((d) => [d.value, d.label])),
-  general_liability: "General liability (legacy)",
-  workers_comp: "Workers' comp (legacy)",
-  trade_licence: "Trade licence",
-};
+const DOC_LABEL: Record<string, string> = Object.fromEntries(DOC_TYPES.map((d) => [d.value, d.label]));
 
 function docName(type: string) {
   return DOC_LABEL[type] ?? titleCase(type);
@@ -647,10 +651,17 @@ export default function CompliancePage() {
       <Modal open={docFor !== null} title={`Add a document — ${docFor ? vendorName(docFor.vendor_id) : ""}`} onClose={() => setDocFor(null)}>
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void addDoc(new FormData(e.currentTarget)); }}>
           <Field label="Document type">
-            <select name="document_type" className="input" required defaultValue={docFor?.missing_required[0] ?? "public_liability"}>
-              {DOC_TYPES.map((d) => (
-                <option key={d.value} value={d.value}>{d.label}</option>
-              ))}
+            <select name="document_type" className="input" required defaultValue={docFor?.missing_required[0] ?? "general_liability"}>
+              <optgroup label="United States">
+                {DOC_TYPES.filter((d) => d.group === "US").map((d) => (
+                  <option key={d.value} value={d.value}>{d.label}</option>
+                ))}
+              </optgroup>
+              <optgroup label="United Kingdom">
+                {DOC_TYPES.filter((d) => d.group === "UK").map((d) => (
+                  <option key={d.value} value={d.value}>{d.label}</option>
+                ))}
+              </optgroup>
             </select>
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">

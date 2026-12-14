@@ -35,6 +35,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { canSeeFinancials, landingPathFor } from "@/lib/roles";
 
 const FUNNEL_ORDER = ["new", "contacted", "qualified", "appointment", "converted"];
 const REFRESH_MS = 60_000;
@@ -44,10 +45,19 @@ export default function DashboardPage() {
   const router = useRouter();
   const toast = useToast();
 
+  // The dashboard is a staff surface. Anyone who belongs elsewhere — trade,
+  // homeowner, or the external architect — is sent to their own landing page
+  // before the data calls below can fire and 403.
   useEffect(() => {
-    if (user?.role === "trade") router.replace("/portal");
-    if (user?.role === "homeowner") router.replace("/my-home");
+    if (user && landingPathFor(user.role) !== "/dashboard") {
+      router.replace(landingPathFor(user.role));
+    }
   }, [user, router]);
+
+  // Superintendent and warranty are staff but may not read margins/pipeline (the
+  // backend 403s them, per RequireFinance). Skip those two fetches for them so
+  // the dashboard stops firing requests it knows will be refused.
+  const canFin = canSeeFinancials(user?.role);
 
   // Scope, presentation mode and hidden sections are per-viewer conveniences,
   // so they live in the browser rather than on the server.
@@ -57,9 +67,21 @@ export default function DashboardPage() {
 
   const communities = useAsync(() => api.listCommunities(), []);
   const dash = useAsync(() => api.dashboard(scope || undefined), [scope]);
-  const margin = useAsync(() => api.jobMargin(), []);
+  const margin = useAsync(
+    () =>
+      canFin
+        ? api.jobMargin()
+        : Promise.resolve(null as unknown as Awaited<ReturnType<typeof api.jobMargin>>),
+    [canFin],
+  );
   const jobs = useAsync(() => api.jobOptions(), []);
-  const pipeline = useAsync(() => api.salesPipeline(), []);
+  const pipeline = useAsync(
+    () =>
+      canFin
+        ? api.salesPipeline()
+        : Promise.resolve(null as unknown as Awaited<ReturnType<typeof api.salesPipeline>>),
+    [canFin],
+  );
   const cycle = useAsync(() => api.cycleTime(), []);
   const satisfaction = useAsync(() => api.satisfaction(), []);
 
@@ -438,7 +460,6 @@ export default function DashboardPage() {
           >
             Export
           </Button>
-          <QuickCreate />
         </div>
       </div>
 
@@ -498,32 +519,20 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* ------------------------------------------------ revenue vs cost run-up */}
-      <div className="mb-6">
-        <Card title="Revenue vs cost run-up">
-          {margin.loading && !margin.data ? (
-            <SkeletonChart height={220} />
-          ) : (
-            <>
-              <Legend
-                items={[
-                  { label: "Cumulative revenue", color: "var(--series-3)" },
-                  { label: "Cumulative cost exposure", color: "var(--series-2)" },
-                ]}
-              />
-              <TrendArea revenue={revenueTrend} cost={costTrend} format={(v) => money(v)} />
-              <p className="mt-2 text-xs" style={{ color: "var(--fg-subtle)" }}>
-                Each step is another home sold. The gap between the two lines is gross margin
-                banked as the portfolio fills up.
-              </p>
-            </>
-          )}
-        </Card>
-      </div>
-
-      {/* -------------------------------------------------------- attention */}
+      {/* ---------------------------------------------------------- attention */}
       {attention.length > 0 && (
-        <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        // Pick a column count that fills every row: 6 cards as 3 + 3, not 4 + 2.
+        <div
+          className={`mb-6 grid gap-3 sm:grid-cols-2 ${
+            attention.length === 1
+              ? "sm:grid-cols-1"
+              : attention.length === 3 || attention.length === 5 || attention.length === 6 || attention.length === 9
+                ? "xl:grid-cols-3"
+                : attention.length === 2
+                  ? ""
+                  : "xl:grid-cols-4"
+          }`}
+        >
           {attention.map((a, i) => {
             const Icon = Icons[a.icon];
             return (
@@ -559,8 +568,53 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* ---------------------------------------------------------- money */}
-      <div className="mb-6 grid gap-5 lg:grid-cols-3">
+
+      {/* Main panel grid: every row pairs a wide panel (2/3) with a narrow one (1/3),
+          alternating sides, and panels in a row stretch to the same height so no
+          gaps open up underneath the shorter one. */}
+      <div className="dash-grid mb-6 grid gap-5 lg:grid-cols-3">
+        <div className="lg:col-span-2">
+          <Card title="Revenue vs cost run-up">
+            {margin.loading && !margin.data ? (
+              <SkeletonChart height={220} />
+            ) : (
+              <>
+                <Legend
+                  items={[
+                    { label: "Cumulative revenue", color: "var(--series-3)" },
+                    { label: "Cumulative cost exposure", color: "var(--series-2)" },
+                  ]}
+                />
+                <TrendArea revenue={revenueTrend} cost={costTrend} format={(v) => money(v)} />
+                <p className="mt-2 text-xs" style={{ color: "var(--fg-subtle)" }}>
+                  Each step is another home sold. The gap between the two lines is gross margin
+                  banked as the portfolio fills up.
+                </p>
+              </>
+            )}
+          </Card>
+        </div>
+        <div>
+          <Card title="Budget consumed">
+            <div className="flex flex-col items-center gap-4 py-1">
+              <RadialGauge
+                value={committed}
+                total={budget}
+                label="Committed"
+                sublabel={`${money(budget - committed)} left to commit`}
+              />
+              <div className="w-full" style={{ borderTop: "1px solid var(--border)" }} />
+              <RadialGauge
+                value={actual}
+                total={budget}
+                label="Invoiced"
+                sublabel={`${money(committed - actual)} committed but unbilled`}
+                color="var(--series-3)"
+              />
+            </div>
+          </Card>
+        </div>
+
         <div className="lg:col-span-2">
           <Card title="Where the money is, across every home">
             {dash.loading && !d ? (
@@ -598,171 +652,154 @@ export default function DashboardPage() {
             )}
           </Card>
         </div>
-
-        <Card title="Budget consumed">
-          <div className="flex flex-col items-center gap-4 py-1">
-            <RadialGauge
-              value={committed}
-              total={budget}
-              label="Committed"
-              sublabel={`${money(budget - committed)} left to commit`}
-            />
-            <div className="w-full" style={{ borderTop: "1px solid var(--border)" }} />
-            <RadialGauge
-              value={actual}
-              total={budget}
-              label="Invoiced"
-              sublabel={`${money(committed - actual)} committed but unbilled`}
-              color="var(--series-3)"
-            />
+        {show("distributions") && (
+          <div>
+            <Card title="Lead pipeline">
+              {pipeline.loading ? <SkeletonChart height={140} /> : <Funnel stages={funnel} />}
+            </Card>
           </div>
-        </Card>
-      </div>
+        )}
 
-      {/* ------------------------------------------------ project controls */}
-      {show("controls") && ctrl && (
-        <Card
-          title="Project controls"
-          action={
-            <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>
-              What is owed, by whom
-            </span>
-          }
-        >
-          <div className="control-grid">
-            <ControlChip
-              label="RFIs open"
-              value={ctrl.rfis_open}
-              of={`${ctrl.rfis_in_our_court} in our court`}
-              href="/rfis"
-              icon="rfis"
-              tone={ctrl.rfis_overdue > 0 ? "danger" : ctrl.rfis_in_our_court > 0 ? "warn" : "ok"}
-              delay={0}
-            />
-            <ControlChip
-              label="Blocking work"
-              value={ctrl.rfis_blocking}
-              of="site stopped"
-              href="/rfis"
-              icon="field"
-              tone={ctrl.rfis_blocking > 0 ? "danger" : "ok"}
-              delay={50}
-            />
-            <ControlChip
-              label="Submittals"
-              value={ctrl.submittals_awaiting}
-              of="awaiting review"
-              href="/submittals"
-              icon="submittals"
-              tone={ctrl.submittals_awaiting > 0 ? "warn" : "ok"}
-              delay={100}
-            />
-            <ControlChip
-              label="Observations"
-              value={ctrl.observations_open}
-              of={`${ctrl.observations_overdue} overdue`}
-              href="/safety"
-              icon="safety"
-              tone={ctrl.observations_overdue > 0 ? "danger" : "ok"}
-              delay={150}
-            />
-            <ControlChip
-              label="Trades blocked"
-              value={ctrl.trades_blocked}
-              of={`${ctrl.trades_expiring} lapsing soon`}
-              href="/compliance"
-              icon="compliance"
-              tone={ctrl.trades_blocked > 0 ? "danger" : ctrl.trades_expiring > 0 ? "warn" : "ok"}
-              delay={200}
-            />
-            {/* Reportable incidents the HSE has not been told about, not every
-                reportable incident ever recorded. The second number never goes
-                down, so nobody looks at it twice. */}
-            <ControlChip
-              label="Awaiting HSE report"
-              value={ctrl.incidents_reportable}
-              of="incidents"
-              href="/safety"
-              icon="safety"
-              tone={ctrl.incidents_reportable > 0 ? "danger" : "ok"}
-              delay={250}
-            />
+        {show("controls") && ctrl && (
+          <div className="lg:col-span-3">
+            <Card
+              title="Project controls"
+              action={
+                <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                  What is owed, by whom
+                </span>
+              }
+            >
+              <div className="control-grid">
+                <ControlChip
+                  label="RFIs open"
+                  value={ctrl.rfis_open}
+                  of={`${ctrl.rfis_in_our_court} in our court`}
+                  href="/rfis"
+                  icon="rfis"
+                  tone={ctrl.rfis_overdue > 0 ? "danger" : ctrl.rfis_in_our_court > 0 ? "warn" : "ok"}
+                  delay={0}
+                />
+                <ControlChip
+                  label="Blocking work"
+                  value={ctrl.rfis_blocking}
+                  of="site stopped"
+                  href="/rfis"
+                  icon="field"
+                  tone={ctrl.rfis_blocking > 0 ? "danger" : "ok"}
+                  delay={50}
+                />
+                <ControlChip
+                  label="Submittals"
+                  value={ctrl.submittals_awaiting}
+                  of="awaiting review"
+                  href="/submittals"
+                  icon="submittals"
+                  tone={ctrl.submittals_awaiting > 0 ? "warn" : "ok"}
+                  delay={100}
+                />
+                <ControlChip
+                  label="Observations"
+                  value={ctrl.observations_open}
+                  of={`${ctrl.observations_overdue} overdue`}
+                  href="/safety"
+                  icon="safety"
+                  tone={ctrl.observations_overdue > 0 ? "danger" : "ok"}
+                  delay={150}
+                />
+                <ControlChip
+                  label="Trades blocked"
+                  value={ctrl.trades_blocked}
+                  of={`${ctrl.trades_expiring} lapsing soon`}
+                  href="/compliance"
+                  icon="compliance"
+                  tone={ctrl.trades_blocked > 0 ? "danger" : ctrl.trades_expiring > 0 ? "warn" : "ok"}
+                  delay={200}
+                />
+                {/* Reportable incidents the HSE has not been told about, not every
+                    reportable incident ever recorded. The second number never goes
+                    down, so nobody looks at it twice. */}
+                <ControlChip
+                  label="Awaiting HSE report"
+                  value={ctrl.incidents_reportable}
+                  of="incidents"
+                  href="/safety"
+                  icon="safety"
+                  tone={ctrl.incidents_reportable > 0 ? "danger" : "ok"}
+                  delay={250}
+                />
+              </div>
+            </Card>
           </div>
-        </Card>
-      )}
+        )}
 
-      <div className="mb-6" />
+        {show("distributions") && (
+          <div>
+            <Card title="Homes by stage">
+              {jobs.loading ? (
+                <SkeletonChart height={140} />
+              ) : (
+                <Donut
+                  centerValue={String(d?.construction.jobs_total ?? 0)}
+                  centerLabel="homes"
+                  slices={[
+                    { label: "Under construction", value: building, color: SERIES.one },
+                    { label: "Closed", value: closed, color: SERIES.three },
+                    { label: "Other stages", value: other, color: SERIES.two },
+                  ]}
+                />
+              )}
+            </Card>
+          </div>
+        )}
+        {show("comparisons") && (
+          <div className="lg:col-span-2">
+            <Card title="Budget, committed and actual by home">
+              {margin.loading ? <SkeletonChart /> : <div style={{ maxHeight: "22rem", overflowY: "auto" }}><GroupedBars rows={costRows} /></div>}
+            </Card>
+          </div>
+        )}
 
-      {/* --------------------------------------------------- distributions */}
-      {show("distributions") && (
-      <div className="mb-6 grid gap-5 lg:grid-cols-3">
-        <Card title="Homes by stage">
-          {jobs.loading ? (
-            <SkeletonChart height={140} />
-          ) : (
-            <Donut
-              centerValue={String(d?.construction.jobs_total ?? 0)}
-              centerLabel="homes"
-              slices={[
-                { label: "Under construction", value: building, color: SERIES.one },
-                { label: "Closed", value: closed, color: SERIES.three },
-                { label: "Other stages", value: other, color: SERIES.two },
-              ]}
-            />
-          )}
-        </Card>
-
-        <Card title="Lead pipeline">
-          {pipeline.loading ? <SkeletonChart height={140} /> : <Funnel stages={funnel} />}
-        </Card>
-
-        <Card title="Customer satisfaction">
-          {satisfaction.data && satisfaction.data.responses > 0 ? (
-            <Donut
-              centerValue={String(satisfaction.data.nps ?? 0)}
-              centerLabel="NPS"
-              slices={[
-                { label: "Promoters", value: satisfaction.data.promoters, color: SERIES.three },
-                { label: "Passives", value: satisfaction.data.passives, color: SERIES.one },
-                { label: "Detractors", value: satisfaction.data.detractors, color: SERIES.two },
-              ]}
-            />
-          ) : (
-            <p className="py-10 text-center text-sm" style={{ color: "var(--fg-subtle)" }}>
-              No survey responses yet.
-            </p>
-          )}
-        </Card>
-      </div>
-      )}
-
-      {/* ------------------------------------------------------ comparisons */}
-      {show("comparisons") && (
-      <div className="mb-6 grid gap-5 lg:grid-cols-5">
-        <div className="lg:col-span-3">
-          <Card title="Budget, committed and actual by home">
-            {margin.loading ? <SkeletonChart /> : <GroupedBars rows={costRows} />}
-          </Card>
-        </div>
-
-        <div className="lg:col-span-2">
-          <Card title="Cycle time by home">
-            {cycle.loading ? (
-              <SkeletonChart />
-            ) : (
-              <>
-                <LineChart points={cyclePoints} suffix="d" format={(v) => `${Math.round(v)} days`} />
-                <p className="mt-2 text-xs" style={{ color: "var(--fg-subtle)" }}>
-                  {cycle.data?.average_cycle_days
-                    ? `Averaging ${cycle.data.average_cycle_days} days from start to completion. Every one of them is loan interest.`
-                    : "Needs a start date and an actual completion to plot."}
+        {show("comparisons") && (
+          <div className="lg:col-span-2">
+            <Card title="Cycle time by home">
+              {cycle.loading ? (
+                <SkeletonChart />
+              ) : (
+                <>
+                  <LineChart points={cyclePoints} suffix="d" format={(v) => `${Math.round(v)} days`} />
+                  <p className="mt-2 text-xs" style={{ color: "var(--fg-subtle)" }}>
+                    {cycle.data?.average_cycle_days
+                      ? `Averaging ${cycle.data.average_cycle_days} days from start to completion. Every one of them is loan interest.`
+                      : "Needs a start date and an actual completion to plot."}
+                  </p>
+                </>
+              )}
+            </Card>
+          </div>
+        )}
+        {show("distributions") && (
+          <div>
+            <Card title="Customer satisfaction">
+              {satisfaction.data && satisfaction.data.responses > 0 ? (
+                <Donut
+                  centerValue={String(satisfaction.data.nps ?? 0)}
+                  centerLabel="NPS"
+                  slices={[
+                    { label: "Promoters", value: satisfaction.data.promoters, color: SERIES.three },
+                    { label: "Passives", value: satisfaction.data.passives, color: SERIES.one },
+                    { label: "Detractors", value: satisfaction.data.detractors, color: SERIES.two },
+                  ]}
+                />
+              ) : (
+                <p className="py-10 text-center text-sm" style={{ color: "var(--fg-subtle)" }}>
+                  No survey responses yet.
                 </p>
-              </>
-            )}
-          </Card>
-        </div>
+              )}
+            </Card>
+          </div>
+        )}
       </div>
-      )}
 
       {/* ------------------------------------------------------------ table */}
       <Card
@@ -794,6 +831,11 @@ export default function DashboardPage() {
                   <Link href={`/jobs/${j.job_id}`} className="font-medium" style={{ color: "var(--brand)" }}>
                     {j.job_number}
                   </Link>
+                  {j.display_name && j.display_name !== `Home ${j.job_number}` && (
+                    <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                      {j.display_name}
+                    </div>
+                  )}
                 </td>
                 <td>
                   <StatusBadge status={j.status} />
@@ -1383,64 +1425,6 @@ function InsightsMenu({
   );
 }
 
-/* ---------------------------------------------------------- quick create */
-
-const CREATE_LINKS: { href: string; label: string; icon: IconName }[] = [
-  { href: "/jobs", label: "Home", icon: "homes" },
-  { href: "/leads", label: "Lead", icon: "leads" },
-  { href: "/bidding", label: "Bid package", icon: "bidding" },
-  { href: "/invoices", label: "Invoice", icon: "invoices" },
-  { href: "/warranty", label: "Warranty claim", icon: "warranty" },
-  { href: "/field", label: "Punch item", icon: "field" },
-];
-
-function QuickCreate() {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <div className="relative" ref={ref}>
-      <Button variant="primary" icon="options" onClick={() => setOpen((o) => !o)}>
-        Create
-      </Button>
-
-      {open && (
-        <div className="menu-pop" role="menu">
-          {CREATE_LINKS.map((l, i) => {
-            const Icon = Icons[l.icon];
-            return (
-              <Link
-                key={l.href}
-                href={l.href}
-                className="menu-item"
-                role="menuitem"
-                onClick={() => setOpen(false)}
-                style={{ animationDelay: `${i * 22}ms` }}
-              >
-                <Icon size={15} />
-                {l.label}
-              </Link>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /* --------------------------------------------------------------- export */
 

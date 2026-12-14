@@ -11,6 +11,10 @@
 
 import { useState } from "react";
 
+import { InboxItemSheet } from "@/components/pkg/pkg_finance/InboxItemSheet";
+import { ExportButton } from "@/components/shared/ExportButton";
+import { fin } from "@/lib/pkg/pkg_finance";
+
 import { useConfirm } from "@/components/feedback";
 import { useToast } from "@/components/Toast";
 import {
@@ -66,6 +70,7 @@ export default function CostInboxPage() {
 
   const [coding, setCoding] = useState<CostInboxItem | null>(null);
   const [code, setCode] = useState({ job_id: "", vendor_id: "", cost_code_id: "" });
+  const [receiptId, setReceiptId] = useState<string | null>(null);
 
   async function capture() {
     if (!cap.title.trim()) { toast.error("A title is required."); return; }
@@ -100,7 +105,8 @@ export default function CostInboxPage() {
   }
 
   async function push(it: CostInboxItem) {
-    try { await api.pushCost(it.id); toast.success("Pushed to a bill"); reload(); }
+    // Creates a real bill (no PO) from the coded receipt and its itemised lines (CIN-02).
+    try { const r = await fin.pushInboxToBill(it.id); toast.success(`Bill ${r.bill_number} created`); reload(); }
     catch (err) { toast.error("Could not push", err instanceof Error ? err.message : undefined); }
   }
   function reject(it: CostInboxItem) {
@@ -119,7 +125,13 @@ export default function CostInboxPage() {
       <PageHeader
         title="Cost inbox"
         subtitle="Capture incoming costs, code them to a job and cost code, then push them to a bill."
-        action={<button className="btn btn-primary" onClick={() => setCaptureOpen(true)}>Capture cost</button>}
+        action={<>
+          <ExportButton filename="cost-inbox" rows={rows.data?.items ?? []} columns={[
+            { key: "title", label: "Title" }, { key: "status", label: "Status" }, { key: "amount", label: "Amount" },
+            { key: "purchase_date", label: "Purchase date" }, { key: "tags", label: "Tags" },
+          ]} />
+          <button className="btn btn-primary" onClick={() => setCaptureOpen(true)}>Capture cost</button>
+        </>}
       />
 
       {s && (
@@ -146,7 +158,7 @@ export default function CostInboxPage() {
           >
             {(rows.data?.items ?? []).map((it) => (
               <tr key={it.id}>
-                <td className="font-medium">{it.title}</td>
+                <td className="font-medium"><button className="hover:underline" onClick={() => setReceiptId(it.id)}>{it.title}</button></td>
                 <td><Badge tone={statusTone(it.status)}>{it.status}</Badge></td>
                 <td className="num tnum">{it.amount ? money(it.amount) : "—"}</td>
                 <td className="text-sm" style={{ color: "var(--fg-muted)" }}>{it.purchase_date ? day(it.purchase_date) : "—"}</td>
@@ -155,6 +167,7 @@ export default function CostInboxPage() {
                 <td className="text-sm">{it.cost_code_id ? ccById.get(it.cost_code_id)?.code ?? "—" : "—"}</td>
                 <td className="num">
                   <div className="flex justify-end gap-1.5">
+                    <button className="btn btn-sm btn-ghost" onClick={() => setReceiptId(it.id)}>Receipt</button>
                     {(it.status === "new" || it.status === "coded") && (
                       <>
                         <button className="btn btn-sm btn-ghost" onClick={() => openCode(it)}>Code</button>
@@ -170,6 +183,8 @@ export default function CostInboxPage() {
           </DataTable>
         )}
       </Card>
+
+      {receiptId && <InboxItemSheet id={receiptId} onClose={() => setReceiptId(null)} onChanged={reload} />}
 
       {/* capture modal */}
       <Modal open={captureOpen} title="Capture a cost" onClose={() => setCaptureOpen(false)}>

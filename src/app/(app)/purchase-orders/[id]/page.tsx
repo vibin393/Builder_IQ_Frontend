@@ -7,7 +7,13 @@ import { useState } from "react";
 import { BilledBar } from "@/components/BilledBar";
 import { Button } from "@/components/Button";
 import { useConfirm } from "@/components/feedback";
+import { Attachments } from "@/components/files/Attachments";
 import { useIssuePurchaseOrder } from "@/components/IssuePurchaseOrder";
+import { usd } from "@/components/pkg/pkg_finance/common";
+import { POHeaderSheet, POLinesSheet } from "@/components/pkg/pkg_finance/PurchaseOrderParts";
+import { PrintButton } from "@/components/shared/PrintButton";
+import { RecordComments } from "@/components/shared/RecordComments";
+import { RecordHistory } from "@/components/shared/RecordHistory";
 import { useToast } from "@/components/Toast";
 import {
   Badge,
@@ -24,6 +30,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { fin } from "@/lib/pkg/pkg_finance";
 import type { PurchaseOrder } from "@/types/api";
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -46,10 +53,15 @@ export default function PurchaseOrderDetailPage() {
   const toast = useToast();
   const { confirm: ask, dialog: confirmDialog } = useConfirm();
   const [editing, setEditing] = useState(false);
+  // pkg_finance: header fields, unit-priced lines, schedule link, variance (PO-01/02/03, SCH-09)
+  const fx = useAsync(() => fin.po(id), [id]);
+  const [headerOpen, setHeaderOpen] = useState(false);
+  const [linesOpen, setLinesOpen] = useState(false);
 
   const reload = () => {
     po.reload();
     invoices.reload();
+    fx.reload();
   };
   const { issue, dialog: issueDialog } = useIssuePurchaseOrder(reload);
 
@@ -57,6 +69,7 @@ export default function PurchaseOrderDetailPage() {
   if (!po.data) return <ErrorNote message={po.error ?? "Not found"} />;
 
   const p = po.data;
+  const x = fx.data;
   const vendor = byId(vendors.data);
   const job = byId(jobs.data);
   const code = byId(codes.data);
@@ -85,10 +98,14 @@ export default function PurchaseOrderDetailPage() {
         </Link>
       </div>
       <PageHeader
-        title={`${p.po_number} — ${vendor.get(p.vendor_id)?.name ?? "Trade"}`}
-        subtitle={[job.get(p.job_id)?.job_number, p.notes].filter(Boolean).join(" · ")}
+        title={`${p.po_number} — ${x?.title || vendor.get(p.vendor_id)?.name || "Trade"}`}
+        subtitle={[job.get(p.job_id)?.job_number, vendor.get(p.vendor_id)?.name, p.notes].filter(Boolean).join(" · ")}
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <PrintButton />
+            {x?.is_variance && <Badge tone="warn">Variance PO{x.variance_code ? ` · ${x.variance_code}` : ""}</Badge>}
+            {x?.materials_only && <Badge>Materials only</Badge>}
+            {x?.work_complete_reported_on && p.status !== "complete" && <Badge tone="brand">Trade reported complete {day(x.work_complete_reported_on)}</Badge>}
             {p.is_overdue && <Badge tone="danger">Late</Badge>}
             {(p.compliance_override || p.budget_override) && <Badge tone="warn">Issued with override</Badge>}
             <StatusBadge status={p.status} />
@@ -103,9 +120,14 @@ export default function PurchaseOrderDetailPage() {
             padded={false}
             action={
               p.status === "draft" ? (
-                <button className="btn btn-ghost btn-sm" onClick={() => setEditing(true)}>
-                  Edit draft
-                </button>
+                <div className="no-print flex gap-1">
+                  <button className="btn btn-ghost btn-sm" onClick={() => setLinesOpen(true)} disabled={!x}>
+                    Edit line items
+                  </button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setEditing(true)}>
+                    Retainage &amp; notes
+                  </button>
+                </div>
               ) : undefined
             }
           >
@@ -113,10 +135,13 @@ export default function PurchaseOrderDetailPage() {
               columns={[
                 { key: "code", label: "Cost code" },
                 { key: "desc", label: "Description" },
-                { key: "amt", label: "Amount", align: "right" },
+                { key: "type", label: "Cost type" },
+                { key: "uc", label: "Unit cost", align: "right" },
+                { key: "qty", label: "Qty", align: "right" },
+                { key: "amt", label: "Builder cost", align: "right" },
               ]}
             >
-              {p.lines.map((l) => (
+              {(x?.lines ?? p.lines.map((l) => ({ ...l, amount: Number(l.amount), cost_type: null, unit_cost: null, quantity: null, unit: null }))).map((l) => (
                 <tr key={l.id}>
                   <td className="font-medium">
                     {code.get(l.cost_code_id)?.code ?? "—"}
@@ -125,6 +150,9 @@ export default function PurchaseOrderDetailPage() {
                     </div>
                   </td>
                   <td style={{ color: "var(--fg-muted)" }}>{l.description ?? "—"}</td>
+                  <td className="text-sm">{l.cost_type ?? "—"}</td>
+                  <td className="num tnum">{l.unit_cost != null ? usd(l.unit_cost) : "—"}</td>
+                  <td className="num tnum">{l.quantity != null ? `${l.quantity} ${l.unit ?? ""}` : "—"}</td>
                   <td className="num tnum">{money(l.amount)}</td>
                 </tr>
               ))}
@@ -163,6 +191,7 @@ export default function PurchaseOrderDetailPage() {
                       <Link href="/invoices" className="hover:underline">
                         {inv.invoice_number}
                       </Link>
+                      {inv.submitted_via_portal && <span className="ml-1"><Badge tone="brand">From trade portal</Badge></span>}
                     </td>
                     <td className="text-sm">{day(inv.invoice_date)}</td>
                     <td>
@@ -175,9 +204,30 @@ export default function PurchaseOrderDetailPage() {
               </DataTable>
             )}
           </Card>
+
+          <Card title="Attachments">
+            <Attachments entityType="purchase_order" entityId={p.id} jobId={p.job_id} />
+          </Card>
+          <RecordComments entityType="purchase_order" entityId={p.id} jobId={p.job_id} />
+          <RecordHistory entityType="purchase_order" entityId={p.id} />
         </div>
 
         <div className="space-y-6">
+          <Card title="Details" action={p.status !== "void" ? <button className="no-print btn btn-ghost btn-sm" onClick={() => setHeaderOpen(true)} disabled={!x}>Edit</button> : undefined}>
+            <Row label="Title">{x?.title ?? "—"}</Row>
+            <Row label="Assigned to">{x?.assigned_user_name ?? vendor.get(p.vendor_id)?.name ?? "—"}</Row>
+            <Row label="Materials only">{x?.materials_only ? "Yes" : "No"}</Row>
+            <Row label="Scheduled completion">{day(x?.scheduled_completion ?? p.required_by)}</Row>
+            <Row label="Linked to schedule">{x?.schedule_task ? x.schedule_task.name : "—"}</Row>
+            <Row label="Variance">{x?.is_variance ? x.variance_code ?? "Yes" : "No"}</Row>
+            {x?.scope_of_work && (
+              <div className="mt-2 text-sm"><div style={{ color: "var(--fg-subtle)" }}>Scope of work</div><p className="whitespace-pre-wrap">{x.scope_of_work}</p></div>
+            )}
+            {x?.internal_notes && (
+              <div className="no-print mt-2 text-sm"><div style={{ color: "var(--fg-subtle)" }}>Internal notes</div><p className="whitespace-pre-wrap">{x.internal_notes}</p></div>
+            )}
+          </Card>
+
           <Card title="Actions">
             <div className="space-y-2">
               {p.status === "draft" && (
@@ -275,6 +325,8 @@ export default function PurchaseOrderDetailPage() {
           reload();
         }}
       />
+      {x && <POHeaderSheet po={x} open={headerOpen} onClose={() => setHeaderOpen(false)} onSaved={() => reload()} />}
+      {x && <POLinesSheet po={x} open={linesOpen} onClose={() => setLinesOpen(false)} onSaved={() => reload()} />}
       {issueDialog}
       {confirmDialog}
     </>

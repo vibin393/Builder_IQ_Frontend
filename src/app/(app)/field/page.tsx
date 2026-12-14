@@ -37,6 +37,7 @@ import {
   day,
   titleCase,
 } from "@/components/ui";
+import { DailyLogsPanel } from "@/components/pkg/pkg_field/DailyLogsPanel";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
 import type { Inspection, PunchItem, PunchSeverity } from "@/types/api";
@@ -80,7 +81,6 @@ export default function FieldOpsPage() {
     | { kind: "checklist"; inspection: Inspection }
     | { kind: "outcome"; inspection: Inspection }
     | { kind: "reinspect"; inspection: Inspection }
-    | { kind: "log" }
     | null
   >(null);
 
@@ -159,8 +159,8 @@ export default function FieldOpsPage() {
                 </option>
               ))}
             </select>
-            <button className="btn btn-ghost" onClick={() => setDialog({ kind: "log" })}>
-              Today&rsquo;s log
+            <button className="btn btn-ghost" onClick={() => setTab("logs")}>
+              Daily logs
             </button>
             <button className="btn btn-primary" onClick={() => setDialog({ kind: "newPunch" })}>
               Add a defect
@@ -446,43 +446,7 @@ export default function FieldOpsPage() {
       )}
 
       {tab === "logs" && (
-        <Card padded={false}>
-          {logs.loading ? (
-            <Loading />
-          ) : (
-            <DataTable
-              columns={[
-                { key: "date", label: "Day" },
-                { key: "home", label: "Home" },
-                { key: "weather", label: "Weather" },
-                { key: "crew", label: "Crew", align: "right" },
-                { key: "work", label: "What happened" },
-              ]}
-              empty="No logs filed."
-            >
-              {(logs.data?.items ?? []).map((l) => (
-                <tr key={l.id}>
-                  <td className="text-sm font-medium">{day(l.log_date)}</td>
-                  <td className="text-sm">{job.get(l.job_id)?.job_number ?? "—"}</td>
-                  <td className="text-sm">{l.weather ?? "—"}</td>
-                  <td className="num tnum text-sm">{l.crew_count ?? "—"}</td>
-                  <td className="text-sm">
-                    {l.work_performed ?? "—"}
-                    {l.delays && (
-                      <div className="mt-0.5 text-xs" style={{ color: "var(--warn)" }}>
-                        Delay: {l.delays}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
-          )}
-          <p className="px-5 py-3 text-xs" style={{ color: "var(--fg-subtle)" }}>
-            One log per home per day. Filing again adds to that day&rsquo;s entry rather than
-            creating a second one — a record that contradicts itself substantiates nothing.
-          </p>
-        </Card>
+        <DailyLogsPanel key={jobFilter} jobId={jobFilter || undefined} showJobFilter={false} onChange={() => logs.reload()} />
       )}
 
       {dialog?.kind === "newPunch" && (
@@ -561,17 +525,6 @@ export default function FieldOpsPage() {
       {dialog?.kind === "reinspect" && (
         <BookReinspection
           inspection={dialog.inspection}
-          onClose={() => setDialog(null)}
-          onDone={() => {
-            setDialog(null);
-            refresh();
-          }}
-        />
-      )}
-      {dialog?.kind === "log" && (
-        <NewLog
-          jobs={jobs.data ?? []}
-          defaultJob={jobFilter}
           onClose={() => setDialog(null)}
           onDone={() => {
             setDialog(null);
@@ -1413,95 +1366,6 @@ function BookReinspection({
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? "Booking…" : "Book it"}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function NewLog({
-  jobs,
-  defaultJob,
-  onClose,
-  onDone,
-}: {
-  jobs: { id: string; job_number: string }[];
-  defaultJob: string;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const { run, error, busy } = useAction(onDone);
-  const [jobId, setJobId] = useState(defaultJob);
-  const [when, setWhen] = useState(new Date().toISOString().slice(0, 10));
-  const [weather, setWeather] = useState("");
-  const [crew, setCrew] = useState("");
-  const [trades, setTrades] = useState("");
-  const [work, setWork] = useState("");
-  const [delays, setDelays] = useState("");
-
-  return (
-    <Modal open title="Daily log" onClose={onClose}>
-      <form
-        className="max-h-[70vh] space-y-4 overflow-y-auto pr-1"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void run("Log filed", () =>
-            api.createDailyLog({
-              job_id: jobId,
-              log_date: when,
-              weather: weather || undefined,
-              crew_count: crew ? Number(crew) : undefined,
-              trades_on_site: trades || undefined,
-              work_performed: work || undefined,
-              delays: delays || undefined,
-            }),
-          );
-        }}
-      >
-        <p className="text-sm" style={{ color: "var(--fg-muted)" }}>
-          The record that makes a delay defensible later. Weather and crew counts are what
-          substantiate a claim against a trade.
-        </p>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Home">
-            <select className="input" value={jobId} onChange={(e) => setJobId(e.target.value)} required>
-              <option value="">Choose…</option>
-              {jobs.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.job_number}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Day" hint="Filing again for a day adds to that entry.">
-            <input type="date" className="input" value={when} onChange={(e) => setWhen(e.target.value)} required />
-          </Field>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Weather">
-            <input className="input" value={weather} onChange={(e) => setWeather(e.target.value)} placeholder="Rain, 14C" />
-          </Field>
-          <Field label="Crew on site">
-            <input type="number" min={0} className="input" value={crew} onChange={(e) => setCrew(e.target.value)} />
-          </Field>
-        </div>
-        <Field label="Trades on site">
-          <input className="input" value={trades} onChange={(e) => setTrades(e.target.value)} />
-        </Field>
-        <Field label="What happened">
-          <textarea className="input" rows={3} value={work} onChange={(e) => setWork(e.target.value)} />
-        </Field>
-        <Field label="Delays" hint="What stopped work, and why.">
-          <input className="input" value={delays} onChange={(e) => setDelays(e.target.value)} />
-        </Field>
-        {error && <ErrorNote message={error} />}
-        <div className="flex justify-end gap-2 pt-1">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? "Filing…" : "File it"}
           </button>
         </div>
       </form>

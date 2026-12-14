@@ -6,6 +6,7 @@ import { Button } from "@/components/Button";
 import { ErrorNote, Field, Modal } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { optplus } from "@/lib/pkg/pkg_optplus";
 import type { BuildOption, OptionCategory, OptionDetail, OptionInput } from "@/types/api";
 
 export const OPTION_CATEGORIES: { value: OptionCategory; label: string }[] = [
@@ -37,6 +38,13 @@ export function OptionForm({
   onSaved: (o: BuildOption) => void;
 }) {
   const plans = useAsync(() => api.listPlans(true), []);
+  // Company option categories (pkg_optplus); the built-in rows mirror the old enum.
+  const cats = useAsync(() => optplus.categories(), []);
+  const extras = useAsync(() => (option ? optplus.extras(option.id) : Promise.resolve(null)), [option?.id]);
+  const [catId, setCatId] = useState<string>("");
+  const catRows = cats.data ?? [];
+  const effectiveCatId =
+    catId || extras.data?.category_id || catRows.find((c) => c.is_system && c.code === (option?.category ?? "interior"))?.id || "";
   const editing = !!option;
   const [f, setF] = useState({
     code: option?.code ?? "",
@@ -62,10 +70,11 @@ export function OptionForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const chosenCat = catRows.find((c) => c.id === effectiveCatId);
     const body: OptionInput = {
       code: f.code.trim(),
       name: f.name.trim(),
-      category: f.category,
+      category: (chosenCat?.maps_to as OptionCategory | undefined) ?? f.category,
       price: f.price || "0",
       schedule_days: Number(f.schedule_days) || 0,
       is_structural: f.is_structural,
@@ -84,6 +93,7 @@ export function OptionForm({
       } else {
         saved = await api.createOption({ ...(body as OptionInput & { code: string; name: string }), plan_ids: planIds });
       }
+      if (chosenCat && chosenCat.id !== extras.data?.category_id) await optplus.setCategory(saved.id, chosenCat.id);
       onSaved(saved);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the option");
@@ -105,12 +115,20 @@ export function OptionForm({
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Category">
-            <select className="input" value={f.category} onChange={set("category")}>
-              {OPTION_CATEGORIES.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
+            <select className="input" value={effectiveCatId} onChange={(e) => setCatId(e.target.value)} aria-label="Category">
+              {catRows.length === 0 &&
+                OPTION_CATEGORIES.map((c) => (
+                  <option key={c.value} value="">
+                    {c.label}
+                  </option>
+                ))}
+              {catRows
+                .filter((c) => c.is_active || c.id === effectiveCatId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
             </select>
           </Field>
           <Field label="Price to the buyer">

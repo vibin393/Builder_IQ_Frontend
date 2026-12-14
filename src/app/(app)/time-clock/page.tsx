@@ -3,26 +3,37 @@
 /**
  * Time clock & employee locator.
  *
- * Two layers the old labour screen could not show. "On the clock" is presence —
- * who is clocked in right now, and where they were when they clocked in. The map
- * plots those locations. Shifts are the history, each with a running or closed
- * duration, approvable the same way a timecard is. Hours still flow to job cost
- * through timecards; this is attendance, not payroll.
+ * "On the clock" is presence — who is clocked in right now, on a break or not, and
+ * whether they clocked in inside the job's geofence. The map plots those locations.
+ * Shifts are the history: regular / overtime / double-overtime split by the company
+ * overtime rules, breaks, manual entry and editing, approval. Settings (general,
+ * overtime, rounding, geofencing) and Rates live behind More → Settings
+ * (TC-01..09).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useUser } from "@/components/AppShell";
 import { useConfirm } from "@/components/feedback";
+import {
+  ClockInModal,
+  GENERAL,
+  JobTimeClockCard,
+  ShiftFormModal,
+  TimeClockSettingsModal,
+} from "@/components/pkg/pkg_field/TimeClockDialogs";
+import { dateTime, errMsg, hoursLabel, minutesLabel } from "@/components/pkg/pkg_field/util";
+import { ExportButton } from "@/components/shared/ExportButton";
 import { useToast } from "@/components/Toast";
 import {
   Badge,
   Card,
+  CheckboxField,
   DataTable,
   EmptyState,
   ErrorNote,
-  Field,
   Loading,
-  Modal,
+  Menu,
   PageHeader,
   StatTile,
   Tabs,
@@ -30,34 +41,29 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
-import type { CostCode, Job, Shift, ShiftMapPoint } from "@/types/api";
+import { fieldApi } from "@/lib/pkg/pkg_field";
+import { canSeeFinancials } from "@/lib/roles";
+import type { Job, ShiftMapPoint } from "@/types/api";
+import type { TcShift } from "@/types/pkg/pkg_field";
 
 type Tab = "shifts" | "on_the_clock" | "map";
 const TABS: readonly Tab[] = ["on_the_clock", "shifts", "map"] as const;
-const TAB_LABEL: Record<Tab, string> = {
-  on_the_clock: "On the clock",
-  shifts: "Shifts",
-  map: "Map",
-};
 
-function statusToneFor(s: Shift["status"]): Tone {
+function statusToneFor(s: TcShift["status"]): Tone {
   return s === "active" ? "brand" : s === "completed" ? "ok" : "danger";
 }
 function oobTone(s: string): Tone {
   return s === "out_of_bounds" ? "danger" : s === "in_bounds" ? "ok" : "neutral";
 }
 function jobLabel(j: Job): string {
-  return j.elevation ? `${j.job_number} · ${j.elevation}` : j.job_number;
+  // A custom job's name, else the plot home's elevation label.
+  const name = j.name || j.elevation;
+  return name ? `${j.job_number} · ${name}` : j.job_number;
 }
 function fmtTime(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-function mins(n: number): string {
-  const h = Math.floor(n / 60);
-  const m = n % 60;
-  return h ? `${h}h ${m}m` : `${m}m`;
 }
 
 /* ---- the locator map (Leaflet from CDN, with a pin-list fallback) ---- */
@@ -184,22 +190,50 @@ function PinList({ points }: { points: ShiftMapPoint[] }) {
 export default function TimeClockPage() {
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
+  const me = useUser();
+  const isAdmin = me?.role === "owner" || me?.role === "admin";
+  const canMoney = canSeeFinancials(me?.role);
 
   const jobs = useAsync(() => api.jobOptions(), []);
   const costCodes = useAsync(() => api.listCostCodes(), []);
+  const users = useAsync(() => fieldApi.users(), []);
+  const settings = useAsync(() => fieldApi.timeClockSettings(), []);
   const [jobId, setJobId] = useState<string>("");
   const [tab, setTab] = useState<Tab>("on_the_clock");
+  const [unapprovedOnly, setUnapprovedOnly] = useState(false);
+  const [modal, setModal] = useState<
+    | { kind: "clock"; mode: "user" | "crew" }
+    | { kind: "shift"; shift: TcShift | null }
+    | { kind: "settings" }
+    | null
+  >(null);
 
   useEffect(() => {
     if (!jobId && jobs.data?.length) setJobId(jobs.data[0].id);
   }, [jobs.data, jobId]);
 
-  const jobParam = jobId || undefined;
-  const summary = useAsync(() => api.timeClockSummary(jobParam), [jobId]);
-  const active = useAsync(() => api.onTheClock(jobParam), [jobId]);
-  const shifts = useAsync(() => api.listShifts({ job_id: jobParam, size: 100 }), [jobId]);
+  const general = jobId === GENERAL;
+  const jobParam = jobId && !general ? jobId : undefined;
+  const hhmm = !!settings.data?.show_hhmm;
+  const summary = useAsync(() => (general || !jobId ? Promise.resolve(null) : api.timeClockSummary(jobParam)), [jobId]);
+  const active = useAsync(
+    () =>
+      !jobId
+        ? Promise.resolve([] as TcShift[])
+        : general
+          ? fieldApi.activeShifts().then((rows) => rows.filter((r) => r.job_id === null))
+          : fieldApi.activeShifts(jobParam),
+    [jobId],
+  );
+  const shifts = useAsync(
+    () =>
+      !jobId
+        ? Promise.resolve({ items: [] as TcShift[], total: 0, page: 1, size: 100 })
+        : fieldApi.shifts({ job_id: jobParam, general: general || undefined, unapproved: unapprovedOnly || undefined, size: 100 }),
+    [jobId, unapprovedOnly],
+  );
   const mapPts = useAsync(
-    () => (tab === "map" ? api.shiftMap(jobParam) : Promise.resolve([] as ShiftMapPoint[])),
+    () => (tab === "map" && jobId && !general ? api.shiftMap(jobParam) : Promise.resolve([] as ShiftMapPoint[])),
     [jobId, tab],
   );
 
@@ -212,121 +246,57 @@ export default function TimeClockPage() {
 
   const ccById = byId(costCodes.data);
 
-  // ---- clock-in modal ----
-  const [clockOpen, setClockOpen] = useState(false);
-  const [worker, setWorker] = useState("");
-  const [shiftType, setShiftType] = useState("regular");
-  const [costCodeId, setCostCodeId] = useState("");
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  function captureLocation() {
-    if (!navigator.geolocation) {
-      toast.error("Location unavailable", "This device has no geolocation.");
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        toast.success("Location captured");
-      },
-      () => toast.error("Location denied", "Permission was not granted."),
-    );
-  }
-
-  async function doClockIn() {
-    if (!jobId) return;
-    if (!worker.trim()) {
-      toast.error("A worker name is required.");
-      return;
-    }
-    setBusy(true);
+  async function act(label: string, fn: () => Promise<unknown>) {
     try {
-      await api.clockIn({
-        job_id: jobId,
-        worker_name: worker.trim(),
-        shift_type: shiftType,
-        cost_code_id: costCodeId || null,
-        lat: coords?.lat ?? null,
-        lng: coords?.lng ?? null,
-        out_of_bounds: coords ? "in_bounds" : "unknown",
-      });
-      toast.success("Clocked in", `${worker.trim()} is now on the clock.`);
-      setClockOpen(false);
-      setWorker("");
-      setCostCodeId("");
-      setCoords(null);
+      await fn();
+      toast.success(label);
       reloadAll();
     } catch (err) {
-      toast.error("Could not clock in", err instanceof Error ? err.message : undefined);
-    } finally {
-      setBusy(false);
+      toast.error("Could not do that", errMsg(err));
     }
   }
 
-  async function clockOut(s: Shift) {
-    try {
-      await api.clockOut(s.id);
-      toast.success("Clocked out", `${s.worker_name} — ${mins(s.duration_minutes)}.`);
-      reloadAll();
-    } catch (err) {
-      toast.error("Could not clock out", err instanceof Error ? err.message : undefined);
-    }
-  }
-
-  async function approve(s: Shift) {
-    try {
-      await api.approveShift(s.id);
-      toast.success("Shift approved");
-      reloadAll();
-    } catch (err) {
-      toast.error("Could not approve", err instanceof Error ? err.message : undefined);
-    }
-  }
-
-  function removeShift(s: Shift) {
+  function removeShift(s: TcShift) {
     confirm({
       title: "Delete shift?",
       body: `${s.worker_name}'s shift will be permanently removed.`,
       confirmLabel: "Delete",
       tone: "danger",
-      onConfirm: async () => {
-        try {
-          await api.deleteShift(s.id);
-          toast.success("Shift deleted");
-          reloadAll();
-        } catch (err) {
-          toast.error("Could not delete", err instanceof Error ? err.message : undefined);
-        }
-      },
+      onConfirm: () => act("Shift deleted", () => api.deleteShift(s.id)),
     });
   }
 
   const s = summary.data;
   const counts = s ? ({ on_the_clock: s.on_the_clock } as Partial<Record<Tab, number>>) : undefined;
+  const shiftRows = shifts.data?.items ?? [];
 
   return (
     <div>
       <PageHeader
         title="Time clock"
-        subtitle="Clock employees in and out, see who is on site right now, and locate them on the map. Hours still flow to job cost through timecards."
+        subtitle="Clock your team in and out, track breaks and overtime, check clock-ins against the job site, and approve shifts."
         action={
-          <div className="flex items-center gap-2">
-            <select
-              className="input w-auto max-w-[16rem]"
-              value={jobId}
-              onChange={(e) => setJobId(e.target.value)}
-              aria-label="Home"
-            >
+          <div className="flex flex-wrap items-center gap-2">
+            <select className="input w-auto max-w-[16rem]" value={jobId} onChange={(e) => setJobId(e.target.value)} aria-label="Home">
+              {settings.data?.show_general_job && <option value={GENERAL}>General (non-job time)</option>}
               {(jobs.data ?? []).map((j) => (
                 <option key={j.id} value={j.id}>
                   {jobLabel(j)}
                 </option>
               ))}
             </select>
-            <button className="btn btn-primary" disabled={!jobId} onClick={() => setClockOpen(true)}>
+            <button className="btn btn-primary" disabled={!jobId} onClick={() => setModal({ kind: "clock", mode: "user" })}>
               Clock in
             </button>
+            <Menu
+              label="More"
+              disabled={!jobId}
+              items={[
+                { label: "Clock in users", run: () => setModal({ kind: "clock", mode: "crew" }) },
+                { label: "Add shift", run: () => setModal({ kind: "shift", shift: null }) },
+                ...(isAdmin ? [{ label: "Settings", run: () => setModal({ kind: "settings" }) }] : []),
+              ]}
+            />
           </div>
         }
       />
@@ -337,8 +307,8 @@ export default function TimeClockPage() {
         <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <StatTile label="On the clock" value={s.on_the_clock} tone={s.on_the_clock ? "ok" : "default"} />
           <StatTile label="Workers today" value={s.workers_today} />
-          <StatTile label="Hours today" value={Number(s.hours_today).toFixed(1)} />
-          <StatTile label="Pending approval" value={s.pending_approval} tone={s.pending_approval ? "warn" : "default"} />
+          <StatTile label="Hours today" value={hoursLabel(s.hours_today, hhmm)} />
+          <StatTile label="Unapproved shifts" value={s.pending_approval} tone={s.pending_approval ? "warn" : "default"} />
           <StatTile label="Out of bounds" value={s.out_of_bounds} tone={s.out_of_bounds ? "danger" : "default"} />
         </div>
       )}
@@ -351,39 +321,64 @@ export default function TimeClockPage() {
           {active.loading ? (
             <Loading />
           ) : active.error ? (
-            <div className="p-5"><ErrorNote message={active.error} /></div>
+            <div className="p-5">
+              <ErrorNote message={active.error} />
+            </div>
           ) : (active.data ?? []).length === 0 ? (
-            <EmptyState title="Nobody is on the clock" hint="Clock a worker in to start tracking a shift." />
+            <EmptyState title="Nobody is on the clock" hint="Clock a user in, or clock in a whole crew from More." />
           ) : (
             <DataTable
               columns={[
                 { key: "w", label: "Worker" },
                 { key: "since", label: "Since" },
-                { key: "dur", label: "Duration" },
+                { key: "dur", label: "Paid time" },
                 { key: "loc", label: "Location" },
                 { key: "cc", label: "Cost code" },
                 { key: "act", label: "" },
               ]}
             >
               {(active.data ?? []).map((sh) => (
-                <tr key={sh.id}>
-                  <td className="font-medium">{sh.worker_name}</td>
-                  <td className="text-sm" style={{ color: "var(--fg-muted)" }}>{fmtTime(sh.clock_in_at)}</td>
-                  <td className="tnum">{mins(sh.duration_minutes)}</td>
+                <tr key={sh.id} aria-label={`On the clock ${sh.worker_name}`}>
+                  <td className="font-medium">
+                    {sh.worker_name}
+                    {sh.on_break && (
+                      <span className="ml-2">
+                        <Badge tone="warn">On break</Badge>
+                      </span>
+                    )}
+                  </td>
+                  <td className="text-sm" style={{ color: "var(--fg-muted)" }}>
+                    {dateTime(sh.clock_in_at)}
+                  </td>
+                  <td className="tnum">{minutesLabel(sh.paid_minutes, hhmm)} h</td>
                   <td>
                     {sh.clock_in_lat ? (
                       <Badge tone={oobTone(sh.out_of_bounds)}>
                         {sh.out_of_bounds === "unknown" ? "located" : sh.out_of_bounds.replaceAll("_", " ")}
+                        {sh.clock_in_distance_mi ? ` · ${Number(sh.clock_in_distance_mi).toFixed(2)} mi` : ""}
                       </Badge>
                     ) : (
-                      <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>no location</span>
+                      <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                        no location
+                      </span>
                     )}
                   </td>
-                  <td className="text-sm">{sh.cost_code_id ? ccById.get(sh.cost_code_id)?.code ?? "—" : "—"}</td>
+                  <td className="text-sm">{sh.cost_code_id ? (ccById.get(sh.cost_code_id)?.code ?? "—") : "—"}</td>
                   <td className="num">
-                    <button className="btn btn-sm btn-primary" onClick={() => clockOut(sh)}>
-                      Clock out
-                    </button>
+                    <div className="flex justify-end gap-1.5">
+                      {sh.on_break ? (
+                        <button className="btn btn-sm btn-ghost" onClick={() => act("Break ended", () => fieldApi.endBreak(sh.id))}>
+                          End break
+                        </button>
+                      ) : (
+                        <button className="btn btn-sm btn-ghost" onClick={() => act("Break started", () => fieldApi.startBreak(sh.id))}>
+                          Start break
+                        </button>
+                      )}
+                      <button className="btn btn-sm btn-primary" onClick={() => act(`${sh.worker_name} clocked out`, () => fieldApi.clockOut(sh.id))}>
+                        Clock out
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -394,60 +389,116 @@ export default function TimeClockPage() {
 
       {/* SHIFTS */}
       {tab === "shifts" && (
-        <Card padded={false}>
-          {shifts.loading ? (
-            <Loading />
-          ) : shifts.error ? (
-            <div className="p-5"><ErrorNote message={shifts.error} /></div>
-          ) : (
-            <DataTable
-              columns={[
-                { key: "w", label: "Worker" },
-                { key: "st", label: "Status" },
-                { key: "in", label: "Clock in" },
-                { key: "out", label: "Clock out" },
-                { key: "hrs", label: "Hours", align: "right" },
-                { key: "type", label: "Type" },
-                { key: "appr", label: "Approval" },
-                { key: "act", label: "" },
-              ]}
-              empty="No shifts for this home yet."
-            >
-              {(shifts.data?.items ?? []).map((sh) => (
-                <tr key={sh.id}>
-                  <td className="font-medium">{sh.worker_name}</td>
-                  <td><Badge tone={statusToneFor(sh.status)}>{sh.status}</Badge></td>
-                  <td className="text-sm" style={{ color: "var(--fg-muted)" }}>{fmtTime(sh.clock_in_at)}</td>
-                  <td className="text-sm" style={{ color: "var(--fg-muted)" }}>{fmtTime(sh.clock_out_at)}</td>
-                  <td className="num tnum">{Number(sh.total_hours).toFixed(2)}</td>
-                  <td className="text-sm">{sh.shift_type}</td>
-                  <td>
-                    {sh.is_approved ? (
-                      <Badge tone="ok">approved</Badge>
-                    ) : sh.status === "completed" ? (
-                      <Badge tone="warn">pending</Badge>
-                    ) : (
-                      <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>—</span>
-                    )}
-                  </td>
-                  <td className="num">
-                    <div className="flex justify-end gap-1.5">
-                      {sh.status === "active" && (
-                        <button className="btn btn-sm btn-ghost" onClick={() => clockOut(sh)}>Clock out</button>
+        <>
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <CheckboxField label="Unapproved only" checked={unapprovedOnly} onChange={() => setUnapprovedOnly((v) => !v)} />
+            <div className="ml-auto">
+              <ExportButton
+                filename="shifts"
+                rows={shiftRows}
+                columns={[
+                  { key: "worker_name", label: "Worker" },
+                  { key: "status", label: "Status" },
+                  { key: "clock_in_at", label: "Clock in" },
+                  { key: "clock_out_at", label: "Clock out" },
+                  { key: "break_minutes", label: "Break (min)" },
+                  { key: "regular_hours", label: "Regular hours" },
+                  { key: "overtime_hours", label: "Overtime hours" },
+                  { key: "double_overtime_hours", label: "Double overtime hours" },
+                  { key: "paid", label: "Total paid hours", value: (r: TcShift) => (r.paid_minutes / 60).toFixed(2) },
+                  { key: "shift_type", label: "Type" },
+                  { key: "cost_code", label: "Cost code", value: (r: TcShift) => (r.cost_code_id ? ccById.get(r.cost_code_id)?.code : "") },
+                  { key: "out_of_bounds", label: "Geofence" },
+                  { key: "is_approved", label: "Approved" },
+                  { key: "notes", label: "Notes" },
+                ]}
+              />
+            </div>
+          </div>
+          <Card padded={false}>
+            {shifts.loading ? (
+              <Loading />
+            ) : shifts.error ? (
+              <div className="p-5">
+                <ErrorNote message={shifts.error} />
+              </div>
+            ) : (
+              <DataTable
+                columns={[
+                  { key: "w", label: "Worker" },
+                  { key: "in", label: "Clock in" },
+                  { key: "out", label: "Clock out" },
+                  { key: "reg", label: "Regular", align: "right" },
+                  { key: "ot", label: "OT", align: "right" },
+                  { key: "dot", label: "Double OT", align: "right" },
+                  { key: "brk", label: "Breaks", align: "right" },
+                  { key: "appr", label: "Approval" },
+                  { key: "act", label: "" },
+                ]}
+                empty={unapprovedOnly ? "No unapproved shifts." : "No shifts for this job yet."}
+              >
+                {shiftRows.map((sh) => (
+                  <tr key={sh.id} aria-label={`Shift ${sh.worker_name}`}>
+                    <td>
+                      <div className="font-medium">{sh.worker_name}</div>
+                      <div className="flex flex-wrap gap-1 text-xs">
+                        <Badge tone={statusToneFor(sh.status)}>{sh.status}</Badge>
+                        {sh.shift_type !== "regular" && <Badge>{sh.shift_type}</Badge>}
+                        {sh.out_of_bounds === "out_of_bounds" && <Badge tone="danger">out of bounds</Badge>}
+                      </div>
+                    </td>
+                    <td className="text-sm" style={{ color: "var(--fg-muted)" }}>
+                      {dateTime(sh.clock_in_at)}
+                    </td>
+                    <td className="text-sm" style={{ color: "var(--fg-muted)" }}>
+                      {dateTime(sh.clock_out_at)}
+                    </td>
+                    <td className="num tnum">{hoursLabel(sh.regular_hours, hhmm)}</td>
+                    <td className="num tnum">{hoursLabel(sh.overtime_hours, hhmm)}</td>
+                    <td className="num tnum">{hoursLabel(sh.double_overtime_hours, hhmm)}</td>
+                    <td className="num tnum">{sh.break_minutes ? `${sh.break_minutes} min` : "—"}</td>
+                    <td>
+                      {sh.is_approved ? (
+                        <Badge tone="ok">approved</Badge>
+                      ) : sh.status === "completed" ? (
+                        <Badge tone="warn">unapproved</Badge>
+                      ) : (
+                        <span className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                          —
+                        </span>
                       )}
-                      {sh.status === "completed" && !sh.is_approved && (
-                        <button className="btn btn-sm btn-primary" onClick={() => approve(sh)}>Approve</button>
-                      )}
-                      {!sh.is_approved && (
-                        <button className="btn btn-sm btn-ghost" onClick={() => removeShift(sh)}>Delete</button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
-          )}
-        </Card>
+                    </td>
+                    <td className="num">
+                      <div className="flex justify-end gap-1.5">
+                        {sh.status === "active" && (
+                          <button className="btn btn-sm btn-ghost" onClick={() => act(`${sh.worker_name} clocked out`, () => fieldApi.clockOut(sh.id))}>
+                            Clock out
+                          </button>
+                        )}
+                        {sh.status === "completed" && !sh.is_approved && (
+                          <button className="btn btn-sm btn-primary" onClick={() => act("Shift approved", () => api.approveShift(sh.id))}>
+                            Approve
+                          </button>
+                        )}
+                        <Menu
+                          label="⋯"
+                          items={
+                            sh.is_approved
+                              ? [{ label: "Withdraw approval", run: () => act("Approval withdrawn", () => api.unapproveShift(sh.id)) }]
+                              : [
+                                  { label: "Edit shift", run: () => setModal({ kind: "shift", shift: sh }) },
+                                  { label: "Delete", run: () => removeShift(sh), tone: "danger" as const },
+                                ]
+                          }
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </DataTable>
+            )}
+          </Card>
+        </>
       )}
 
       {/* MAP */}
@@ -456,12 +507,11 @@ export default function TimeClockPage() {
           {mapPts.loading ? (
             <Loading variant="text" label="Loading locations" />
           ) : mapPts.error ? (
-            <div className="p-5"><ErrorNote message={mapPts.error} /></div>
+            <div className="p-5">
+              <ErrorNote message={mapPts.error} />
+            </div>
           ) : (mapPts.data ?? []).length === 0 ? (
-            <EmptyState
-              title="No located workers"
-              hint="Workers appear here once they clock in with location sharing on."
-            />
+            <EmptyState title="No located workers" hint="Workers appear here once they clock in with location sharing on." />
           ) : (
             <div className="p-4">
               <LocatorMap points={mapPts.data ?? []} />
@@ -470,44 +520,50 @@ export default function TimeClockPage() {
         </Card>
       )}
 
-      {/* Clock-in modal */}
-      <Modal open={clockOpen} title="Clock in" onClose={() => setClockOpen(false)}>
-        <div className="space-y-3">
-          <Field label="Worker">
-            <input className="input" value={worker} onChange={(e) => setWorker(e.target.value)} placeholder="Full name" />
-          </Field>
-          <Field label="Shift type">
-            <select className="input" value={shiftType} onChange={(e) => setShiftType(e.target.value)}>
-              <option value="regular">Regular</option>
-              <option value="overtime">Overtime</option>
-              <option value="break">Break</option>
-              <option value="pto">PTO</option>
-            </select>
-          </Field>
-          <Field label="Cost code" hint="Optional.">
-            <select className="input" value={costCodeId} onChange={(e) => setCostCodeId(e.target.value)}>
-              <option value="">—</option>
-              {(costCodes.data ?? []).map((c: CostCode) => (
-                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
-              ))}
-            </select>
-          </Field>
-          <div className="flex items-center justify-between rounded-lg p-3" style={{ background: "var(--neutral-soft)" }}>
-            <span className="text-sm">
-              {coords ? `📍 ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : "No location captured"}
-            </span>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={captureLocation}>
-              Use my location
-            </button>
-          </div>
-        </div>
-        <div className="mt-6 flex justify-end gap-2">
-          <button className="btn btn-ghost" onClick={() => setClockOpen(false)}>Cancel</button>
-          <button className="btn btn-primary" disabled={busy} onClick={doClockIn}>
-            {busy ? "Clocking in…" : "Clock in"}
-          </button>
-        </div>
-      </Modal>
+      {jobId && !general && <JobTimeClockCard jobId={jobId} isAdmin={isAdmin} canMoney={canMoney} />}
+
+      {modal?.kind === "clock" && (
+        <ClockInModal
+          mode={modal.mode}
+          jobId={jobId}
+          jobs={jobs.data ?? []}
+          users={users.data ?? []}
+          codes={costCodes.data ?? []}
+          settings={settings.data}
+          onClose={() => setModal(null)}
+          onDone={() => {
+            setModal(null);
+            reloadAll();
+          }}
+        />
+      )}
+      {modal?.kind === "shift" && (
+        <ShiftFormModal
+          shift={modal.shift}
+          jobId={jobId}
+          jobs={jobs.data ?? []}
+          users={users.data ?? []}
+          codes={costCodes.data ?? []}
+          settings={settings.data}
+          onClose={() => setModal(null)}
+          onDone={() => {
+            setModal(null);
+            setTab("shifts");
+            reloadAll();
+          }}
+        />
+      )}
+      {modal?.kind === "settings" && settings.data && (
+        <TimeClockSettingsModal
+          settings={settings.data}
+          canRates={canMoney}
+          onClose={() => setModal(null)}
+          onSaved={() => {
+            settings.reload();
+            reloadAll();
+          }}
+        />
+      )}
 
       {dialog}
     </div>

@@ -6,7 +6,9 @@ import { useState } from "react";
 
 import { Button } from "@/components/Button";
 import { useConfirm } from "@/components/feedback";
-import { OptionForm, categoryLabel } from "@/components/OptionForm";
+import { OptionForm } from "@/components/OptionForm";
+import { OptionsSubnav } from "@/components/optplus/common";
+import { NsoOriginBadge, OptionExtras } from "@/components/optplus/OptionExtras";
 import { useToast } from "@/components/Toast";
 import {
   Badge,
@@ -26,15 +28,17 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
+import { optplus } from "@/lib/pkg/pkg_optplus";
 import type { OptionCostLine, OptionDetail } from "@/types/api";
 
-const TABS = ["Cost lines", "Chosen on", "Price history", "Availability"] as const;
+const TABS = ["Cost lines", "Category, rooms & rules", "Chosen on", "Price history", "Availability"] as const;
 type Tab = (typeof TABS)[number];
 
 export default function OptionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const option = useAsync(() => api.getOption(id), [id]);
+  const extras = useAsync(() => optplus.extras(id), [id]);
   const [tab, setTab] = useState<Tab>("Cost lines");
   const [editing, setEditing] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -72,10 +76,11 @@ export default function OptionDetailPage() {
     <>
       <PageHeader
         title={o ? `${o.code} — ${o.name}` : "Option"}
-        subtitle={o ? [categoryLabel(o.category), o.description].filter(Boolean).join(" · ") : undefined}
+        subtitle={o ? [extras.data?.category ?? o.category, o.description].filter(Boolean).join(" · ") : undefined}
         action={
           o && (
             <div className="flex items-center gap-2">
+              <NsoOriginBadge optionId={o.id} />
               {o.is_structural && <Badge tone="warn">Structural</Badge>}
               {!o.is_active && <Badge tone="neutral">Archived</Badge>}
               <Button variant="ghost" onClick={() => setEditing(true)}>
@@ -122,9 +127,11 @@ export default function OptionDetailPage() {
         />
       </div>
 
+      <OptionsSubnav />
       <Tabs tabs={TABS} active={tab} onChange={setTab} />
 
       {tab === "Cost lines" && o && <CostLines option={o} onChange={option.reload} />}
+      {tab === "Category, rooms & rules" && <OptionExtras optionId={id} onChange={() => { option.reload(); extras.reload(); }} />}
       {tab === "Chosen on" && <ChosenOn optionId={id} />}
       {tab === "Price history" && <PriceHistory optionId={id} />}
       {tab === "Availability" && o && <Availability option={o} />}
@@ -137,6 +144,7 @@ export default function OptionDetailPage() {
             setEditing(false);
             toast.success("Option updated");
             option.reload();
+            extras.reload();
           }}
         />
       )}

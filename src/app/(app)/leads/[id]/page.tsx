@@ -18,9 +18,29 @@
  *    and who won it; a converted one shows what its source is now attributed to.
  */
 
+import { Attachments } from "@/components/files/Attachments";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
+
+import { ActivityModal, ActivityTable } from "@/components/pkg/pkg_sales/Activities";
+import { ContactPicker, CreateJobModal, SalespeopleEditor, TagEditor } from "@/components/pkg/pkg_sales/LeadTools";
+import { CustomFields } from "@/components/shared/CustomFields";
+import { LeadSalesInfo } from "@/components/salesdesk/LeadSalesInfo";
+import { LeadSetupPanel } from "@/components/setupplus/Questions";
+import { RecordComments } from "@/components/shared/RecordComments";
+import { RecordHistory } from "@/components/shared/RecordHistory";
+import {
+  activityTemplatesApi,
+  activityTypesApi,
+  leadActivitiesApi,
+  salesLeadsApi,
+  salesProposalsApi,
+  STATUS_LABEL,
+  US_STATES,
+  type SalesLead,
+} from "@/lib/pkg/pkg_sales";
+import type { ActivityRow } from "@/types/pkg/pkg_sales";
 
 import { useConfirm } from "@/components/feedback";
 import { useToast } from "@/components/Toast";
@@ -40,7 +60,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { byId, useAsync } from "@/lib/hooks";
-import type { ActivityType, LeadDetail, LeadRating, LeadSource } from "@/types/api";
+import type { ActivityType, LeadRating, LeadSource } from "@/types/api";
 
 const TOUCHES: { type: ActivityType; label: string }[] = [
   { type: "call", label: "Call" },
@@ -73,16 +93,29 @@ export default function LeadDetailPage() {
   const toast = useToast();
   const { confirm, dialog: confirmDialog } = useConfirm();
 
-  const lead = useAsync(() => api.getLead(id), [id]);
+  const router = useRouter();
+  const lead = useAsync(() => salesLeadsApi.get(id), [id]);
   const activities = useAsync(() => api.listLeadActivities(id), [id]);
+  const scheduled = useAsync(() => leadActivitiesApi.list({ lead_id: id, completed: false }), [id]);
+  const proposals = useAsync(() => salesProposalsApi.list({ lead_id: id }), [id]);
+  const types = useAsync(() => activityTypesApi.list(), []);
+  const templates = useAsync(() => activityTemplatesApi.list(), []);
   const dupes = useAsync(() => api.leadDuplicates(id), [id]);
   const communities = useAsync(() => api.listCommunities(), []);
   const realtors = useAsync(() => api.listRealtors(), []);
   const staff = useAsync(() => api.listUsers().then((p) => p.items), []);
-  const docs = useAsync(() => api.listDocuments({ lead_id: id }), [id]);
 
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [modal, setModal] = useState<
+    | { kind: "activity"; row?: ActivityRow; completed?: boolean }
+    | { kind: "contact" }
+    | { kind: "salespeople" }
+    | { kind: "job" }
+    | { kind: "template" }
+    | { kind: "noOpp" }
+    | null
+  >(null);
 
   if (lead.loading) return <Loading label="Loading lead" />;
   if (lead.error) return <ErrorNote message={lead.error} />;
@@ -97,7 +130,21 @@ export default function LeadDetailPage() {
     lead.reload();
     activities.reload();
     dupes.reload();
+    scheduled.reload();
+    proposals.reload();
   };
+  const accepted = (proposals.data ?? []).find((p) => p.status === "accepted") ?? null;
+  const canCreateJob =
+    !l.job_id &&
+    (["qualified", "appointment", "converted"].includes(l.status) || accepted !== null);
+  async function newProposal() {
+    try {
+      const p = await salesProposalsApi.create({ lead_id: id, title: `${l.display_title} proposal` });
+      router.push(`/proposals/${p.id}`);
+    } catch (e) {
+      toast.error("Could not create the proposal", e instanceof Error ? e.message : undefined);
+    }
+  }
 
   const act = async (done: string, fn: () => Promise<unknown>) => {
     if (busy) return;
@@ -120,12 +167,20 @@ export default function LeadDetailPage() {
      so no button here exists only to produce an error message. */
   const actions: { label: string; run: () => void; tone?: "danger" }[] = [];
   if (l.is_open) {
-    if (l.status === "new")
+    actions.push({ label: "Schedule activity", run: () => setModal({ kind: "activity" }) });
+    actions.push({ label: "Log completed activity", run: () => setModal({ kind: "activity", completed: true }) });
+    actions.push({ label: "Apply activity template", run: () => setModal({ kind: "template" }) });
+    if (l.status === "new" || l.status === "on_hold")
       actions.push({
-        label: "Mark contacted",
+        label: l.status === "on_hold" ? "Resume (contacted)" : "Mark contacted",
         run: () => act("Marked contacted", () => api.setLeadStatus(id, { status: "contacted" })),
       });
-    if (l.status === "new" || l.status === "contacted")
+    if (l.status !== "on_hold")
+      actions.push({
+        label: "Put on hold",
+        run: () => act("Put on hold", () => api.setLeadStatus(id, { status: "on_hold" as never })),
+      });
+    if (l.status === "new" || l.status === "contacted" || l.status === "on_hold")
       actions.push({
         label: "Qualify",
         run: () => act("Qualified", () => api.setLeadStatus(id, { status: "qualified" })),
@@ -153,6 +208,7 @@ export default function LeadDetailPage() {
           label: `Rate ${r}`,
           run: () => act(`Rated ${r}`, () => api.setLeadRating(id, r)),
         });
+    actions.push({ label: "No opportunity…", tone: "danger", run: () => setModal({ kind: "noOpp" }) });
     actions.push({
       label: "Archive as junk",
       tone: "danger",
@@ -165,7 +221,7 @@ export default function LeadDetailPage() {
           onConfirm: () => act("Archived", () => api.archiveLead(id, "Junk enquiry")),
         }),
     });
-  } else if (l.status === "lost") {
+  } else if (l.status === "lost" || l.status === "no_opportunity") {
     actions.push({
       label: "Reopen",
       run: () => act("Reopened", () => api.reopenLead(id, "Came back to us")),
@@ -180,10 +236,11 @@ export default function LeadDetailPage() {
   return (
     <>
       <PageHeader
-        title={l.full_name}
+        title={l.display_title}
         subtitle={
-          [l.email, l.mobile ?? l.phone, l.city].filter(Boolean).join(" · ") ||
-          "No contact details on file"
+          [l.display_title !== l.full_name ? l.full_name : null, l.email, l.mobile ?? l.phone, [l.city, l.state].filter(Boolean).join(", ")]
+            .filter(Boolean)
+            .join(" · ") || "No contact details on file"
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
@@ -202,6 +259,16 @@ export default function LeadDetailPage() {
                 {l.assigned_to_id ? "Take over" : "Claim"}
               </button>
             )}
+            {canCreateJob && (
+              <button className="btn btn-primary" onClick={() => setModal({ kind: "job" })}>
+                Create job
+              </button>
+            )}
+            {l.job_id && (
+              <Link href={`/jobs/${l.job_id}`} className="btn btn-ghost">
+                Related job
+              </Link>
+            )}
             <Menu label={busy ? "Working…" : "Actions"} items={actions} disabled={busy} />
           </div>
         }
@@ -211,6 +278,9 @@ export default function LeadDetailPage() {
           scattered over three cards. */}
       <div className="mb-5 flex flex-wrap items-center gap-2">
         <StatusBadge status={l.status} />
+        <span className="text-sm" style={{ color: "var(--fg-muted)" }}>
+          {STATUS_LABEL[l.status] && STATUS_LABEL[l.status].toLowerCase() !== l.status.replace("_", " ") ? STATUS_LABEL[l.status] : ""}
+        </span>
         {l.rating && (
           <span className="inline-flex items-center gap-1.5 text-sm">
             <span
@@ -242,7 +312,21 @@ export default function LeadDetailPage() {
           {l.lost_to && ` Went to ${l.lost_to}.`}
         </div>
       )}
-      {l.converted_buyer_id && (
+      {l.status === "no_opportunity" && (
+        <div className="mb-5 rounded-[var(--radius)] px-4 py-3 text-sm" style={{ background: "var(--neutral-soft)", color: "var(--fg-muted)" }}>
+          <strong>No opportunity{l.lost_on ? ` (closed ${day(l.lost_on)})` : ""}.</strong> {l.lost_reason ?? ""}
+        </div>
+      )}
+      {l.job_id && (
+        <div className="mb-5 rounded-[var(--radius)] px-4 py-3 text-sm" style={{ background: "var(--ok-soft)", color: "var(--ok)" }} data-testid="sold-banner">
+          <strong>Sold{l.sold_on ? ` on ${day(l.sold_on)}` : ""}.</strong> Related job:{" "}
+          <Link href={`/jobs/${l.job_id}`} className="underline">
+            open the job
+          </Link>
+          .
+        </div>
+      )}
+      {l.converted_buyer_id && !l.job_id && (
         <div
           className="mb-5 rounded-[var(--radius)] px-4 py-3 text-sm"
           style={{ background: "var(--ok-soft)", color: "var(--ok)" }}
@@ -274,6 +358,82 @@ export default function LeadDetailPage() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          <Card
+            title="Scheduled activities"
+            padded={false}
+            action={
+              l.is_open ? (
+                <div className="flex gap-1.5">
+                  <button className="btn btn-sm btn-ghost" onClick={() => setModal({ kind: "template" })}>
+                    Apply template
+                  </button>
+                  <button className="btn btn-sm btn-primary" onClick={() => setModal({ kind: "activity" })}>
+                    Schedule activity
+                  </button>
+                </div>
+              ) : undefined
+            }
+          >
+            {scheduled.loading && !scheduled.data ? (
+              <Loading />
+            ) : (
+              <ActivityTable rows={scheduled.data ?? []} showLead={false} onEdit={(row) => setModal({ kind: "activity", row })} onChanged={refresh} />
+            )}
+          </Card>
+
+          <Card
+            title="Proposals"
+            padded={false}
+            action={
+              <button className="btn btn-sm btn-primary" onClick={newProposal}>
+                New proposal
+              </button>
+            }
+          >
+            {(proposals.data ?? []).length === 0 ? (
+              <p className="p-5 text-sm" style={{ color: "var(--fg-subtle)" }}>
+                No proposals yet.
+              </p>
+            ) : (
+              <ul>
+                {(proposals.data ?? []).map((p) => (
+                  <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+                    <div>
+                      <Link href={`/proposals/${p.id}`} className="font-medium" style={{ color: "var(--brand)" }}>
+                        {p.title}
+                      </Link>
+                      <div className="text-xs" style={{ color: "var(--fg-subtle)" }}>
+                        {p.sent_on ? `Sent ${day(p.sent_on)}` : "Not sent"} · Last viewed{" "}
+                        {p.last_viewed_at ? new Date(p.last_viewed_at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "never"}
+                        {p.accepted_by_name ? ` · signed by ${p.accepted_by_name}` : ""}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="tnum text-sm">{money(p.total)}</span>
+                      <StatusBadge status={p.is_expired ? "expired" : p.status} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          {/* Files on the lead — upload, drag-and-drop, view, download all (GLB-01). Also
+              lists documents linked the older way (lead_id), e.g. the BuilderTrend imports. */}
+          <Card>
+            <Attachments entityType="lead" entityId={id} title="Attachments" />
+          </Card>
+
+          <CustomFields entityType="lead" entityId={id} />
+
+          {/* Sales desk (P6): prospect type code (A–E/W) and lender pick. */}
+          <Card title="Prospect type & lender">
+            <LeadSalesInfo leadId={id} />
+          </Card>
+
+          {/* Setup extras (P9): salutation and the company's sales survey questions. */}
+          <LeadSetupPanel leadId={id} />
+
           <LogTouch leadId={id} open={l.is_open} onDone={refresh} />
 
           <Card title="History" padded={false}>
@@ -325,6 +485,8 @@ export default function LeadDetailPage() {
               </ul>
             )}
           </Card>
+
+          <RecordComments entityType="lead" entityId={id} title="Comments" />
         </div>
 
         <div className="space-y-6">
@@ -355,10 +517,47 @@ export default function LeadDetailPage() {
                   ) : "—"
                 }
               />
-              <Detail label="Address" value={l.address ?? "—"} />
+              <Detail label="Street" value={l.address ?? "—"} />
               <Detail label="City" value={l.city ?? "—"} />
-              <Detail label="Postcode" value={l.postcode ?? "—"} />
+              <Detail label="State" value={l.state ?? "—"} />
+              <Detail label="ZIP" value={l.postcode ?? "—"} />
             </dl>
+            <div className="mt-3 flex items-center justify-between gap-2 border-t pt-3 text-sm" style={{ borderColor: "var(--border)" }}>
+              <span style={{ color: "var(--fg-muted)" }}>{l.contact_id ? "Linked to a shared contact" : "Not a shared contact yet"}</span>
+              <button className="btn btn-sm btn-ghost" onClick={() => setModal({ kind: "contact" })}>
+                {l.contact_id ? "Change contact" : "Choose from existing contacts"}
+              </button>
+            </div>
+          </Card>
+
+          <Card title="Opportunity">
+            <dl className="space-y-3 text-sm">
+              <Detail label="Street" value={l.opp_street ?? "Same as contact"} />
+              <Detail label="City" value={l.opp_city ?? "—"} />
+              <Detail label="State" value={l.opp_state ?? "—"} />
+              <Detail label="ZIP" value={l.opp_zip ?? "—"} />
+              <Detail label="Project type" value={l.project_type ?? "—"} />
+              <Detail label="Confidence" value={l.confidence != null ? `${l.confidence}%` : "—"} />
+              <Detail label="Projected sales date" value={l.projected_sales_date ? day(l.projected_sales_date) : "—"} />
+              <Detail label="External reference" value={l.external_ref ?? "—"} />
+              <Detail label="Sold date" value={l.sold_on ? day(l.sold_on) : "—"} />
+              <Detail
+                label="Related job"
+                value={
+                  l.job_id ? (
+                    <Link href={`/jobs/${l.job_id}`} style={{ color: "var(--brand)" }}>
+                      Open job
+                    </Link>
+                  ) : (
+                    "—"
+                  )
+                }
+              />
+            </dl>
+          </Card>
+
+          <Card title="Tags">
+            <TagEditor lead={l} onSaved={() => lead.reload()} />
           </Card>
 
           <Card title="What they want">
@@ -414,58 +613,22 @@ export default function LeadDetailPage() {
             </dl>
           </Card>
 
-          <Card title={`Documents${docs.data?.length ? ` (${docs.data.length})` : ""}`}>
-            {docs.loading ? (
-              <p className="text-sm" style={{ color: "var(--fg-subtle)" }}>Loading…</p>
-            ) : (docs.data ?? []).length === 0 ? (
-              <p className="text-sm" style={{ color: "var(--fg-subtle)" }}>No documents attached.</p>
-            ) : (
-              <ul className="space-y-2.5">
-                {(docs.data ?? []).map((d) => {
-                  const ext = (d.name.split(".").pop() || "").toLowerCase();
-                  const color =
-                    ext === "pdf" ? "#dc2626"
-                      : ["xls", "xlsx", "csv"].includes(ext) ? "#16a34a"
-                      : ["doc", "docx"].includes(ext) ? "#2563eb"
-                      : "var(--fg-muted)";
-                  const viewable = /^(\/|https?:)/.test(d.storage_key);
-                  return (
-                    <li key={d.id} className="flex items-center gap-2.5 text-sm">
-                      <svg
-                        width="22" height="22" viewBox="0 0 24 24" fill="none"
-                        stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"
-                        style={{ flexShrink: 0 }} aria-hidden="true"
-                      >
-                        <path d="M9 3h6l4 4v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
-                        <path d="M15 3v4h4" />
-                        <path d="M9.5 13h5M9.5 16.5h3" />
-                      </svg>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium" title={d.name}>{d.name}</span>
-                        <span className="text-xs" style={{ color: "var(--fg-subtle)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
-                          {ext || titleCase(d.category)}
-                        </span>
-                      </span>
-                      {viewable && (
-                        <button
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => window.open(encodeURI(d.storage_key), "_blank", "noopener")}
-                        >
-                          View
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </Card>
-
-          <Card title="Working it">
+          <Card
+            title="Working it"
+            action={
+              <button className="btn btn-sm btn-ghost" onClick={() => setModal({ kind: "salespeople" })}>
+                Salespeople
+              </button>
+            }
+          >
             <dl className="space-y-3 text-sm">
               <Detail
                 label="Owner"
                 value={l.assigned_to_id ? (people.get(l.assigned_to_id)?.full_name ?? "—") : "Nobody"}
+              />
+              <Detail
+                label="Salespeople"
+                value={(l.salesperson_ids ?? []).map((u) => people.get(u)?.full_name).filter(Boolean).join(", ") || "—"}
               />
               <Detail
                 label="Next follow-up"
@@ -478,8 +641,54 @@ export default function LeadDetailPage() {
               <Detail label="Best time" value={l.best_time_to_call ?? "—"} />
             </dl>
           </Card>
+
+          <RecordHistory entityType="lead" entityId={id} />
+
         </div>
       </div>
+
+      {modal?.kind === "activity" && (
+        <ActivityModal
+          leadId={id}
+          types={types.data ?? []}
+          staff={staff.data ?? []}
+          initial={modal.row ?? null}
+          completed={modal.completed}
+          onClose={() => setModal(null)}
+          onSaved={() => {
+            setModal(null);
+            refresh();
+          }}
+        />
+      )}
+      {modal?.kind === "contact" && <ContactPicker lead={l} onClose={() => setModal(null)} onSaved={() => { setModal(null); refresh(); }} />}
+      {modal?.kind === "salespeople" && (
+        <SalespeopleEditor lead={l} staff={staff.data ?? []} onClose={() => setModal(null)} onSaved={() => { setModal(null); refresh(); }} />
+      )}
+      {modal?.kind === "job" && <CreateJobModal lead={l} acceptedTotal={accepted?.total ?? null} onClose={() => setModal(null)} />}
+      {modal?.kind === "template" && (
+        <ApplyTemplate
+          leadId={id}
+          templates={(templates.data ?? []).map((t) => ({ id: t.id, name: t.name, count: t.items.length }))}
+          onClose={() => setModal(null)}
+          onDone={() => {
+            setModal(null);
+            refresh();
+          }}
+        />
+      )}
+      {modal?.kind === "noOpp" && (
+        <NoOpportunity
+          name={l.full_name}
+          onClose={() => setModal(null)}
+          onSubmit={(reason) =>
+            act("Closed as no opportunity", async () => {
+              await api.setLeadStatus(id, { status: "no_opportunity" as never, reason: reason || undefined });
+              setModal(null);
+            })
+          }
+        />
+      )}
 
       {editing && (
         <EditLead
@@ -504,6 +713,99 @@ function Detail({ label, value }: { label: string; value: ReactNode }) {
       <dt style={{ color: "var(--fg-muted)" }}>{label}</dt>
       <dd className="text-right">{value}</dd>
     </div>
+  );
+}
+
+function ApplyTemplate({
+  leadId,
+  templates,
+  onClose,
+  onDone,
+}: {
+  leadId: string;
+  templates: { id: string; name: string; count: number }[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const toast = useToast();
+  const [tid, setTid] = useState("");
+  const [start, setStart] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  });
+  async function apply(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tid) return;
+    try {
+      const r = await activityTemplatesApi.apply(tid, { lead_id: leadId, start_on: start });
+      toast.success(`${r.created} activities scheduled`);
+      onDone();
+    } catch (err) {
+      toast.error("Could not apply the template", err instanceof Error ? err.message : undefined);
+    }
+  }
+  return (
+    <Modal open title="Apply activity template" onClose={onClose}>
+      <form onSubmit={apply} className="space-y-3">
+        {templates.length === 0 ? (
+          <p className="text-sm" style={{ color: "var(--fg-muted)" }}>
+            No activity templates yet. Create one under Leads › Activity templates.
+          </p>
+        ) : (
+          <Field label="Template">
+            <select className="input" value={tid} onChange={(e) => setTid(e.target.value)} aria-label="Activity template">
+              <option value="">Select…</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.count} activities)
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <Field label="Starting on">
+          <input type="date" className="input" value={start} onChange={(e) => setStart(e.target.value)} />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!tid}>
+            Schedule activities
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function NoOpportunity({ name, onClose, onSubmit }: { name: string; onClose: () => void; onSubmit: (reason: string) => void }) {
+  const [reason, setReason] = useState("");
+  return (
+    <Modal open title={`No opportunity — ${name}`} onClose={onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit(reason);
+        }}
+        className="space-y-4"
+      >
+        <p className="text-sm" style={{ color: "var(--fg-muted)" }}>
+          For enquiries that were never a job. Kept apart from lost leads; it can be reopened.
+        </p>
+        <Field label="Why (optional)">
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="No opportunity reason" />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary">
+            Close as no opportunity
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -617,7 +919,7 @@ function EditLead({
   onClose,
   onDone,
 }: {
-  lead: LeadDetail;
+  lead: SalesLead;
   communities: { id: string; name: string }[];
   realtors: { id: string; name: string }[];
   onClose: () => void;
@@ -625,6 +927,16 @@ function EditLead({
 }) {
   const toast = useToast();
   const [form, setForm] = useState({
+    title: lead.title ?? "",
+    state: lead.state ?? "",
+    opp_street: lead.opp_street ?? "",
+    opp_city: lead.opp_city ?? "",
+    opp_state: lead.opp_state ?? "",
+    opp_zip: lead.opp_zip ?? "",
+    external_ref: lead.external_ref ?? "",
+    project_type: lead.project_type ?? "",
+    confidence: lead.confidence?.toString() ?? "",
+    projected_sales_date: lead.projected_sales_date ?? "",
     first_name: lead.first_name,
     last_name: lead.last_name,
     email: lead.email ?? "",
@@ -702,6 +1014,9 @@ function EditLead({
           >
             Who they are
           </p>
+          <Field label="Opportunity title">
+            <input className="input" value={form.title} onChange={set("title")} aria-label="Opportunity title" />
+          </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="First name">
               <input
@@ -746,21 +1061,41 @@ function EditLead({
                 onChange={set("best_time_to_call")}
               />
             </Field>
-            <Field label="Town">
-              <input className="input" value={form.city} onChange={set("city")} />
+            <Field label="External reference">
+              <input className="input" value={form.external_ref} onChange={set("external_ref")} aria-label="External reference" />
             </Field>
           </div>
           <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-            <Field label="Address">
-              <input className="input" value={form.address} onChange={set("address")} />
+            <Field label="Street (contact)">
+              <input className="input" value={form.address} onChange={set("address")} aria-label="Street" />
             </Field>
-            <Field label="Postcode">
-              <input
-                className="input"
-                value={form.postcode}
-                onChange={set("postcode")}
-                placeholder="BH15 1AA"
-              />
+            <Field label="City">
+              <input className="input" value={form.city} onChange={set("city")} aria-label="City" />
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="State">
+              <StateSelect value={form.state} onChange={set("state")} label="State" />
+            </Field>
+            <Field label="ZIP code">
+              <input className="input" value={form.postcode} onChange={set("postcode")} placeholder="92009" aria-label="ZIP code" />
+            </Field>
+          </div>
+          <p className="text-[0.7rem] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-subtle)" }}>
+            Opportunity (project) address
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Street">
+              <input className="input" value={form.opp_street} onChange={set("opp_street")} aria-label="Opportunity street" />
+            </Field>
+            <Field label="City">
+              <input className="input" value={form.opp_city} onChange={set("opp_city")} aria-label="Opportunity city" />
+            </Field>
+            <Field label="State">
+              <StateSelect value={form.opp_state} onChange={set("opp_state")} label="Opportunity state" />
+            </Field>
+            <Field label="ZIP code">
+              <input className="input" value={form.opp_zip} onChange={set("opp_zip")} aria-label="Opportunity ZIP" />
             </Field>
           </div>
         </section>
@@ -858,6 +1193,15 @@ function EditLead({
                 onChange={set("desired_move_in")}
               />
             </Field>
+            <Field label="Project type">
+              <input className="input" value={form.project_type} onChange={set("project_type")} aria-label="Project type" />
+            </Field>
+            <Field label="Confidence %">
+              <input type="number" min={0} max={100} className="input" value={form.confidence} onChange={set("confidence")} aria-label="Confidence" />
+            </Field>
+            <Field label="Projected sales date">
+              <input type="date" className="input" value={form.projected_sales_date} onChange={set("projected_sales_date")} aria-label="Projected sales date" />
+            </Field>
           </div>
         </section>
 
@@ -922,5 +1266,27 @@ function EditLead({
         </div>
       </form>
     </Modal>
+  );
+}
+
+function StateSelect({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (e: React.ChangeEvent<HTMLSelectElement>) => void;
+  label: string;
+}) {
+  return (
+    <select className="input" value={value} onChange={onChange} aria-label={label}>
+      <option value="">—</option>
+      {US_STATES.map((st) => (
+        <option key={st} value={st}>
+          {st}
+        </option>
+      ))}
+      {value && !US_STATES.includes(value) && <option value={value}>{value}</option>}
+    </select>
   );
 }
